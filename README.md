@@ -1,5 +1,7 @@
 # 收看五星体育 / SMG 电视频道
 
+> 🌐 Language / 语言: 中文 | [English](./README_EN.md)
+
 打开 [看看新闻](https://live.kankanews.com/huikan?id=10) 看五星体育等 SMG 频道时，F1 等版权节目会显示 **"版权受限"**。本项目绕过此限制，并支持节目回放。
 
 ---
