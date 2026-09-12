@@ -22,18 +22,24 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.22)
+// SMGTV 直播 + 回放 — Console 版 (v0.23)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
 
     // ===== 1. 修补版权字段 =====
+    // v0.23: 页面会定时重建 currentProgramList（新对象的 can_review=0），
+    // 而页面自身的 changeProgram 开头就是 if (0!==can_review||1===play) 才继续，
+    // 所以必须持续重贴字段，否则点历史节目会无反应。
     function fix(o){if(!o)return;o.is_shield=0;o.is_review=1;o.can_review=1}
-    fix(v.programObj);fix(v.programDetail);fix(v.playingProgramObj);
-    if(Array.isArray(v.programList))v.programList.forEach(fix);
-    if(Array.isArray(v.currentProgramList))v.currentProgramList.forEach(fix);
-    if(v.currChannelDetail){v.currChannelDetail.copyright_image=''}
-    if(v.currChannel){v.currChannel.copyright_image=''}
+    function fixAll(){fix(v.programObj);fix(v.programDetail);fix(v.playingProgramObj);
+        if(Array.isArray(v.programList))v.programList.forEach(fix);
+        if(Array.isArray(v.currentProgramList))v.currentProgramList.forEach(fix);
+        if(Array.isArray(v.playingProgramList))v.playingProgramList.forEach(fix);
+        if(v.currChannelDetail)v.currChannelDetail.copyright_image='';
+        if(v.currChannel)v.currChannel.copyright_image=''}
+    fixAll();
+    setInterval(fixAll,3000);
     v.isCopyright=false;
     var m=document.querySelector('.image-mask');if(m)m.style.display='none';
     v.$forceUpdate();

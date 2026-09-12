@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.22
+// @version          0.23
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.22 ==========");
+    console.log("[SMGTV] ========== v0.23 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -103,12 +103,18 @@
             var xhr = this;
             xhr.addEventListener("readystatechange", function() {
                 if (xhr.readyState === 4 && xhr.status === 200) {
-                    // v0.21: skip re-patch when a player already exists — the page
-                    // fires program/detail on every program switch; re-calling
-                    // initPlayer would destroy the playing stream and rebuild it.
+                    // v0.21: if a player is already running, don't rebuild it —
+                    // the page fires program/detail on every program switch.
+                    // v0.22-fix: but STILL re-apply the playable fields to the
+                    // freshly loaded program list, otherwise changeProgram()
+                    // early-returns on can_review=0 and the click does nothing.
                     try {
                         var v = findVue();
                         if (v && v.player && v.player.config && v.player.config.url) {
+                            smgFixProgramFields(v);
+                            setTimeout(function() {
+                                try { smgFixProgramFields(findVue()); } catch (e) {}
+                            }, 80);
                             return;
                         }
                     } catch (e) {}
@@ -129,9 +135,14 @@
         if (urlStr.indexOf("/content/pc/tv/") !== -1 && !smgIsOwnRequest(urlStr, init)) {
             return origFetch.apply(this, arguments).then(function(resp) {
                 // v0.21: same player-exists guard as XHR above.
+                // v0.22-fix: still re-apply playable fields to the new list.
                 try {
                     var v = findVue();
                     if (v && v.player && v.player.config && v.player.config.url) {
+                        smgFixProgramFields(v);
+                        setTimeout(function() {
+                            try { smgFixProgramFields(findVue()); } catch (e) {}
+                        }, 80);
                         return resp;
                     }
                 } catch (e) {}
@@ -198,6 +209,34 @@
         }
 
         return null;
+    }
+
+    // v0.22-fix: re-apply the playable fields on a Vue component and its program
+    // lists. MUST run on every /content/pc/tv/ response — the page rebuilds
+    // currentProgramList from the API (is_shield=1, is_review=0, can_review=0),
+    // and its own changeProgram() starts with:
+    //     if (0 !== t.can_review || 1 === t.play) {...} else return;
+    // so an unfixed list item silently does nothing when clicked. The v0.21
+    // player-exists guard skipped this entirely, which broke replay from the list.
+    function smgFixProgramFields(vue) {
+        if (!vue) return vue;
+        function fixObj(o) {
+            if (!o) return;
+            o.is_shield = 0;
+            o.is_review = 1;
+            o.can_review = 1;
+        }
+        try {
+            fixObj(vue.programObj);
+            fixObj(vue.programDetail);
+            fixObj(vue.playingProgramObj);
+            if (Array.isArray(vue.programList)) vue.programList.forEach(fixObj);
+            if (Array.isArray(vue.currentProgramList)) vue.currentProgramList.forEach(fixObj);
+            if (Array.isArray(vue.playingProgramList)) vue.playingProgramList.forEach(fixObj);
+            if (vue.currChannelDetail) vue.currChannelDetail.copyright_image = "";
+            if (vue.currChannel) vue.currChannel.copyright_image = "";
+        } catch (e) {}
+        return vue;
     }
 
     // ===== 4b. Token bootstrap (v0.18) =====
@@ -1162,24 +1201,8 @@
         // Patch initPlayer for replay (only once)
         patchInitPlayer(vue);
 
-        function fixObj(o) {
-            if (!o) return;
-            o.is_shield = 0;
-            o.is_review = 1;
-            o.can_review = 1;
-        }
-        fixObj(vue.programObj);
-        fixObj(vue.programDetail);
-        fixObj(vue.playingProgramObj);
-        if (Array.isArray(vue.programList)) vue.programList.forEach(fixObj);
-        if (Array.isArray(vue.currentProgramList)) vue.currentProgramList.forEach(fixObj);
-
-        if (vue.currChannelDetail) {
-            vue.currChannelDetail.copyright_image = "";
-        }
-        if (vue.currChannel) {
-            vue.currChannel.copyright_image = "";
-        }
+        // Re-apply playable fields on the component and its program lists.
+        smgFixProgramFields(vue);
 
         // Restore live_address from channel detail (server removed it from program detail API)
         if (vue.currChannelDetail && vue.currChannelDetail.live_address) {
