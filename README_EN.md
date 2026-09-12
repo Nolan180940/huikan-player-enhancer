@@ -11,10 +11,10 @@ Improves the viewing experience on [Kankanews web](https://live.kankanews.com/hu
 ### ① Tampermonkey Script (Recommended)
 
 1. Install the [Tampermonkey](https://www.tampermonkey.net/) browser extension
-2. Click → [Install script (Codeberg)](https://codeberg.org/Nolan180940/f1-live/raw/branch/master/smg_fivestar.user.js)
+2. Click → [Install script (Codeberg)](https://codeberg.org/Nolan180940/huikan-player-enhancer/raw/branch/master/smg_fivestar.user.js)
 3. Open [Kankan News](https://live.kankanews.com/huikan?id=10) and it takes effect automatically
 
-> 📦 The primary public repo has moved to Codeberg: [Nolan180940/f1-live](https://codeberg.org/Nolan180940/f1-live). The GitHub repo is now private and kept as a backup only.
+> 📦 The primary public repo has moved to Codeberg: [Nolan180940/huikan-player-enhancer](https://codeberg.org/Nolan180940/huikan-player-enhancer). The GitHub repo is now private and kept as a backup only.
 
 **Features:**
 - ✅ Playback state normalization (program-list fields, overlay cleanup)

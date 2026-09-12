@@ -11,10 +11,10 @@
 ### ① Tampermonkey 脚本（推荐）
 
 1. 安装 [Tampermonkey](https://www.tampermonkey.net/) 浏览器插件
-2. 点击 → [安装脚本（Codeberg）](https://codeberg.org/Nolan180940/f1-live/raw/branch/master/smg_fivestar.user.js)
+2. 点击 → [安装脚本（Codeberg）](https://codeberg.org/Nolan180940/huikan-player-enhancer/raw/branch/master/smg_fivestar.user.js)
 3. 打开 [看看新闻](https://live.kankanews.com/huikan?id=10) 即可自动生效
 
-> 📦 主仓库已迁移至 Codeberg（公开）：[Nolan180940/f1-live](https://codeberg.org/Nolan180940/f1-live)。GitHub 仓库已设为私有，仅作备份。
+> 📦 主仓库已迁移至 Codeberg（公开）：[Nolan180940/huikan-player-enhancer](https://codeberg.org/Nolan180940/huikan-player-enhancer)。GitHub 仓库已设为私有，仅作备份。
 
 **功能：**
 - ✅ 播放状态修正（节目单字段规整、遮罩清理）
