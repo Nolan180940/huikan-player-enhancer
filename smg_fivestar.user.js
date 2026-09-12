@@ -3,7 +3,6 @@
 // @namespace        http://tampermonkey.net/
 // @version          0.21
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
-// @author           https://github.com/Nolan180940
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
 // @match            http://live.kankanews.com/*
