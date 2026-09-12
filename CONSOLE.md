@@ -22,7 +22,7 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.21)
+// SMGTV 直播 + 回放 — Console 版 (v0.22)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -175,6 +175,10 @@
     // 而 video.error 为空、旧看门狗看不到。累计 3 次 403 即强制刷新 token。
     var _wdTmr=null,_m403=0,_m403Tmr=null;
     function stopWd(){if(_wdTmr){clearInterval(_wdTmr);_wdTmr=null}}
+    // v0.22: xgplayer 包装了 HLS 错误，真实 HTTP 状态在 err.ext.httpCode（实测 errorCode 2100/errorType network）
+    function is403(err){try{if(!err)return false;if(err.ext&&err.ext.httpCode===403)return true;
+        if(err.code===403)return true;if(err.response&&err.response.code===403)return true;
+        var m=''+(err.message||err.errorMessage||err||'');return m.indexOf('403')!==-1}catch(e){return false}}
     function note403(){_m403++;if(_m403Tmr)clearTimeout(_m403Tmr);
         _m403Tmr=setTimeout(function(){_m403=0;_m403Tmr=null},60000)}
     function startWd(){
@@ -219,12 +223,34 @@
             ml.load=function(url){
                 var p;try{p=ol.apply(this,arguments)}catch(e){throw e}
                 if(p&&typeof p.catch==='function')p.catch(function(err){
-                    var msg=''+((err&&err.message)||err||'');
-                    var code=err&&(err.code||(err.response&&err.response.code));
-                    if(code===403||msg.indexOf('403')!==-1){
-                        note403();console.warn('[SMGTV] [Live] manifest 403 ('+_m403+'/3)')}});
+                    if(is403(err)){note403();console.warn('[SMGTV] [Live] manifest 403 ('+_m403+'/3)')}});
                 return p};
             console.log('[SMGTV] [Live] manifest 403 计数器已挂载')},500)}
+    // v0.22: 回看看门狗 — 回看节目通常 40-90 分钟，但 token volcTime 仅 10 分钟，
+    // 不刷新会在中途 403 → 黑屏。这里刷新 token 并在当前节目位置重新切源。
+    function startReplayWd(getPos){
+        stopWd();_m403=0;
+        _wdTmr=setInterval(function(){
+            try{
+                var pl=v.player;if(!pl)return;
+                var left=tokLeft(_tok);
+                var needRef=left<REFRESH_MARGIN;
+                if(_m403>=3){console.warn('[SMGTV] [回看] manifest 403 x'+_m403+'，强制刷新 token');needRef=true;_m403=0}
+                if(!needRef)return;
+                console.log('[SMGTV] [回看] token 将过期，刷新中…');
+                _tok=null;
+                ensureTok(function(t){
+                    if(!t||!v.player||v.player!==pl)return;
+                    var at=getPos&&getPos();if(!at)return;
+                    var url=makeShift(Math.floor(at.start+at.pos));
+                    if(!url||typeof pl.switchURL!=='function')return;
+                    console.log('[SMGTV] [回看] 在 pos='+Math.round(at.pos)+'s 处重新切源');
+                    Promise.resolve(pl.switchURL(url,{seamless:false,currentTime:0})).then(function(){
+                        _m403=0;if(pl.paused)try{pl.play()}catch(e){}
+                        console.log('[SMGTV] [回看] token 已刷新')}).catch(function(e){console.error('[SMGTV] [回看] 刷新失败:',e&&e.message)})});
+            }catch(e){}
+        },30000);
+        console.log('[SMGTV] [回看] 看门狗已启动')}
 
     // ===== 4. 拦截 initPlayer（v0.19: 直播用裸 manifest + 看门狗，回放走节目起点） =====
     var origInit=v.initPlayer;
@@ -274,6 +300,8 @@
                         try{Object.defineProperty(v.player,'offsetCurrentTime',{get:function(){return _vPos},set:function(){},configurable:true,enumerable:true})}catch(e){}
                         function clamp(pos){pos=Number(pos);if(!isFinite(pos))return 0;return Math.max(0,Math.min(pEnd-pStart,pos))}
                         function publish(){v.player.offsetCurrentTime=_vPos}
+                        // v0.22: 暴露当前节目位置，供回看看门狗刷新 token 后原位续播
+                        v.player._smgReplayPos=function(){return {start:pStart,pos:_vPos}};
                         // 每0.5秒推进虚拟位置 (播放中)
                         setInterval(function(){
                             if(!v.player.paused&&!_seeking){
@@ -317,13 +345,20 @@
                         };
 
                         // manifestLoader.load: 正常轮询仍使用虚拟节目位置
+                        // v0.22: 同时统计 403，供回看看门狗在 token 到期时强制刷新
                         ml.load=function(url){
+                            var result;
                             if(typeof url==='string'&&url.indexOf('startTime=')!==-1){
                                 var ts=Math.floor(pStart+_vPos);
                                 url=url.replace(/startTime=\d+/,'startTime='+ts);
                                 console.log('[SMGTV] [回放] startTime→',ts,'vPos:',_vPos.toFixed(1)+'s');
+                                result=ol(url);
+                            }else{
+                                result=ol.apply(this,arguments);
                             }
-                            return ol(url);
+                            if(result&&typeof result.catch==='function')result.catch(function(err){
+                                if(is403(err)){note403();console.warn('[SMGTV] [回放] manifest 403 ('+_m403+'/3)')}});
+                            return result;
                         };
                         // 进度条总时长
                         var dur=pEnd-pStart;
@@ -337,7 +372,7 @@
                 v.player.on('ended',function(){
                     if(v.programObj.play===0&&v.playNextProgram)v.playNextProgram()
                 });
-                if(isLive){startWd();hookLive403(v.player)}
+                if(isLive){startWd();hookLive403(v.player)}else{startReplayWd(function(){return v.player&&v.player._smgReplayPos?v.player._smgReplayPos():null})}
                 setTimeout(function(){v.player.play()},200);
                 return;
                 }catch(e){console.error('[SMGTV] [回放] 失败:',e)}

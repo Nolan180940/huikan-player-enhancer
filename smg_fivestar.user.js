@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.21
+// @version          0.22
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.21 ==========");
+    console.log("[SMGTV] ========== v0.22 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -582,6 +582,21 @@
     var _smgWatchdogTimer = null;
     var _smgManifest403 = 0;
     var _smgManifest403Timer = null;
+    // v0.22: xgplayer wraps the HLS error. The real HTTP status lives at
+    // err.ext.httpCode (confirmed on the live site: errorCode 2100,
+    // errorType 'network', ext.httpCode 403) — NOT err.code/err.response.
+    function smgIs403(err) {
+        try {
+            if (!err) return false;
+            if (err.ext && err.ext.httpCode === 403) return true;
+            if (err.code === 403) return true;
+            if (err.response && err.response.code === 403) return true;
+            var msg = "" + (err.message || err.errorMessage || err || "");
+            return msg.indexOf("403") !== -1;
+        } catch (e) {
+            return false;
+        }
+    }
     function smgNoteManifest403() {
         _smgManifest403++;
         if (_smgManifest403Timer) clearTimeout(_smgManifest403Timer);
@@ -669,6 +684,61 @@
             _smgWatchdogTimer = null;
         }
     }
+    // v0.22: replay watchdog. Replay streams use the SAME 10-min volcTime token
+    // as live, but a program can run 40-90 min. Without refresh the token expires
+    // mid-playback → manifest 403 → HLS gives up → "网络错误 请试试刷新" black
+    // screen (observed at ~09:03 into an 85-min replay). This refreshes the token
+    // and re-issues the shift URL at the current program position.
+    function smgStartReplayWatchdog(vue, player, getPos) {
+        smgStopLiveWatchdog();
+        _smgManifest403 = 0;
+        _smgWatchdogTimer = setInterval(function() {
+            try {
+                if (!vue.player || vue.player !== player) {
+                    smgStopLiveWatchdog();
+                    return;
+                }
+                var left = smgTokenMsLeft(_smgTokenCache);
+                var needRefresh = left < SMG_TOKEN_REFRESH_MARGIN;
+                if (_smgManifest403 >= 3) {
+                    console.warn("[SMGTV] [Replay] manifest 403 x" + _smgManifest403 +
+                        ", forcing token refresh (token still has " +
+                        Math.max(0, Math.round(left / 1000)) + "s left)");
+                    needRefresh = true;
+                    _smgManifest403 = 0;
+                }
+                if (!needRefresh) return;
+                console.log("[SMGTV] [Replay] token expiring in " + Math.max(0, Math.round(left / 1000)) +
+                    "s, refreshing...");
+                _smgTokenCache = null;
+                smgEnsureToken(vue, function(t) {
+                    if (!t || vue.player !== player) return;
+                    var at = getPos && getPos();
+                    if (!at) return;
+                    var url = smgBuildShiftUrl(t, Math.floor(at.start + at.pos));
+                    if (!url || typeof player.switchURL !== "function") return;
+                    console.log("[SMGTV] [Replay] re-issuing shift URL at pos=" +
+                        Math.round(at.pos) + "s");
+                    try {
+                        Promise.resolve(player.switchURL(url, { seamless: false, currentTime: 0 }))
+                            .then(function() {
+                                _smgManifest403 = 0;
+                                if (player.paused) { try { player.play(); } catch (e) {} }
+                                console.log("[SMGTV] [Replay] token refresh done");
+                            })
+                            .catch(function(e) {
+                                console.error("[SMGTV] [Replay] refresh switchURL failed:", e && e.message);
+                            });
+                    } catch (e) {
+                        console.error("[SMGTV] [Replay] switchURL threw:", e && e.message);
+                    }
+                });
+            } catch (e) {
+                console.warn("[SMGTV] [Replay] watchdog tick failed:", e && e.message);
+            }
+        }, 30000);
+        console.log("[SMGTV] [Replay] watchdog started (30s tick, token refresh)");
+    }
     // v0.21: live manifest 403 counter. Hooks HLS manifestLoader.load and
     // counts failures whose status is 403 — the watchdog then forces a token
     // refresh even when the token clock still looks healthy (IP drift case).
@@ -697,9 +767,7 @@
                 }
                 if (p && typeof p.catch === "function") {
                     p.catch(function(err) {
-                        var msg = "" + ((err && err.message) || err || "");
-                        var code = err && (err.code || (err.response && err.response.code));
-                        if (code === 403 || msg.indexOf("403") !== -1) {
+                        if (smgIs403(err)) {
                             smgNoteManifest403();
                             console.warn("[SMGTV] [Live] manifest 403 (" + _smgManifest403 + "/3)");
                         }
@@ -868,6 +936,13 @@
                                         player.offsetCurrentTime = _virtualPos;
                                     }
 
+                                    // v0.22: expose the current program position so the replay
+                                    // watchdog can re-issue the shift URL at the same spot when
+                                    // the token must be refreshed mid-playback.
+                                    player._smgReplayPos = function() {
+                                        return { start: programStartTime, pos: _virtualPos };
+                                    };
+
                                     // Advance the program position independently from the relative
                                     // media currentTime. This survives HLS.js resetting media time
                                     // to 0 after a source switch.
@@ -976,7 +1051,11 @@
                                     };
 
                                     // Override manifestLoader.load — ALWAYS use _virtualPos
+                                    // v0.22: also count 403s so the replay watchdog can force a
+                                    // token refresh when the 10-min volcTime token expires
+                                    // mid-program (fixes "black screen at ~9 min").
                                     manifestLoader.load = function(url) {
+                                        var result;
                                         if (typeof url === "string" && url.indexOf("startTime=") !== -1) {
                                             var newStartTime = Math.floor(programStartTime + _virtualPos);
                                             var newUrl = url.replace(/startTime=\d+/, "startTime=" + newStartTime);
@@ -985,9 +1064,19 @@
                                                     "vPos=" + _virtualPos.toFixed(1) + "s",
                                                     "→ ts=" + newStartTime);
                                             }
-                                            return origMlLoad(newUrl);
+                                            result = origMlLoad(newUrl);
+                                        } else {
+                                            result = origMlLoad.apply(this, arguments);
                                         }
-                                        return origMlLoad.apply(this, arguments);
+                                        if (result && typeof result.catch === "function") {
+                                            result.catch(function(err) {
+                                                if (smgIs403(err)) {
+                                                    smgNoteManifest403();
+                                                    console.warn("[SMGTV] [Replay] manifest 403 (" + _smgManifest403 + "/3)");
+                                                }
+                                            });
+                                        }
+                                        return result;
                                     };
 
                                     console.log("[SMGTV] [Replay] Manifest loader hooked (virtual pos tracker)");
@@ -1010,8 +1099,15 @@
                             // fresh instead. Only hook for replay.
                             // v0.21: live ALSO hooks the manifest loader, but ONLY to
                             // count 403s for the watchdog — no URL rewriting.
+                            // v0.22: replay also needs token refresh — a program runs
+                            // 40-90 min but the token volcTime is only 10 min, so replay
+                            // froze mid-way without a refresh watchdog.
                             if (!isLiveEdge) {
                                 hookManifestLoader(vue.player);
+                                smgStartReplayWatchdog(vue, vue.player, function() {
+                                    return (vue.player && vue.player._smgReplayPos)
+                                        ? vue.player._smgReplayPos() : null;
+                                });
                             } else {
                                 smgStartLiveWatchdog(vue, vue.player, function(tok) {
                                     return smgBuildLiveUrl(tok);

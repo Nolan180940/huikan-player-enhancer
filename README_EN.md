@@ -24,7 +24,13 @@ Improves the viewing experience on [Kankanews web](https://live.kankanews.com/hu
 - ✅ Auto re-adapt on SPA route changes
 - ✅ Safari / Stay compatible
 
-> Current version v0.21, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> Current version v0.22, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.22: catch-up mid-playback black screen fix. A catch-up program often runs 40–90 min,
+> but the playback credential is only valid for ~10 min; the old version never refreshed it,
+> so playback froze at ~9 min with a 403 ("network error, try refreshing").
+> Now catch-up also runs a watchdog: it refreshes the credential before expiry and resumes
+> seamlessly at the same program position.
 >
 > v0.21: credential validity uses the minimum of the two server-issued timestamps + auto-refresh on live stream 403.
 
@@ -45,7 +51,7 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **A. Live + Catch-up** (Recommended) | Auto-play live on open (auto credential refresh) + click historical programs for catch-up + progress bar seeking | [`CONSOLE.md` Mode A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. Live only** | Backup lite version (page structure changed; only works for some channels; kept as backup) | [`CONSOLE.md` Mode B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> Current version v0.21. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
+> Current version v0.22. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
 
 ---
 
@@ -60,7 +66,7 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **`initPlayer()` error** | Console shows "Cannot read property of undefined" | Wait for the page to fully load before running. Console mode: look for the `[SMGTV] Vue found` log; Tampermonkey mode retries automatically |
 | **Overlay mask still showing** | `.image-mask` not hidden | The site may have renamed the class. DevTools → Elements → search the overlay element, add the new class to the CSS |
 | **Stay injection not working** | No `[SMGTV]` logs | Stay script settings → injection mode → change to **Page** (not Auto / Content) |
-| **Catch-up freezes after 30s** | Playback stalls after 30 seconds | Fixed in v0.17. Dynamic time parameter + `switchURL` source switching |
+| **Catch-up black screen mid-playback** | Stalls halfway (~9 min) with "network error, try refreshing" | Fixed in v0.22. Catch-up now refreshes the credential and resumes at the same position |
 | **Stream URL resolves empty** | Address field decrypts to empty string | Handled since v0.13+ for catch-up — credentials are obtained from catch-up addresses instead |
 
 ---
