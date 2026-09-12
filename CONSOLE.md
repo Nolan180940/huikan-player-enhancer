@@ -22,7 +22,7 @@
 > 解密出有效 token，CDN 不校验节目版权，任意时间戳均可播放。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.19)
+// SMGTV 直播 + 回放 — Console 版 (v0.20)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -107,13 +107,17 @@
     var DONOR_IDS=[2215494,2215102,2213967],SCAN_DAYS=7,SCAN_OFF=0;
     function dStr(off){var d=new Date(Date.now()-off*86400000);
         return d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2)}
+    var _tokPending=null; // v0.20: 并发 guard，多次 initPlayer 共用一次自举
     function ensureTok(cb){
         if(tokValid(_tok)){cb(_tok);return}
-        var tried={},q=[];
+        if(_tokPending){_tokPending.push(cb);return}
+        _tokPending=[cb];
+        function done(t){var c=_tokPending;_tokPending=null;for(var i=0;i<c.length;i++){try{c[i](t)}catch(e){}}}
+        var tried={},q=[],scanOff=1,t0=Date.now(); // v0.20: 从昨天开始扫；30s 超时
         function en(id){if(id&&!tried[id]&&q.indexOf(id)===-1)q.push(id)}
         en(findDonor());for(var i=0;i<DONOR_IDS.length;i++)en(DONOR_IDS[i]);
         function scan(off,done){
-            if(off>=SCAN_DAYS){done();return}
+            if(off>SCAN_DAYS){done();return}
             var ds=dStr(off);
             console.log('[SMGTV] [Token] 回翻节目单找 donor:',ds);
             apiGet('/content/pc/tv/programs',{channel_id:10,date:ds}).then(function(d){
@@ -121,9 +125,10 @@
                 for(var j=0;j<ls.length;j++)if(ls[j]&&ls[j].is_review===1&&ls[j].id&&!tried[ls[j].id]&&q.indexOf(ls[j].id)===-1){q.push(ls[j].id);n++}
                 console.log('[SMGTV] [Token] '+ds+': +'+n+' donors');done()}).catch(function(e){console.warn('[SMGTV] [Token] 回翻失败 '+ds);done()})}
         (function next(){
+            if(Date.now()-t0>30000){console.error('[SMGTV] [Token] 自举超时(30s)');done(null);return}
             if(!q.length){
-                scan(SCAN_OFF++,function(){
-                    if(!q.length&&SCAN_OFF>=SCAN_DAYS){console.error('[SMGTV] [Token] 所有 donor 均无地址');cb(null);return}
+                scan(scanOff++,function(){
+                    if(!q.length&&scanOff>SCAN_DAYS){console.error('[SMGTV] [Token] 所有 donor 均无地址');done(null);return}
                     next()});
                 return}
             var did=q.shift();
@@ -138,7 +143,7 @@
                 var t=tokFromUrl(pl);if(!t)throw new Error('URL 解析失败');
                 _tok=t;if(DONOR_IDS[0]!==did)DONOR_IDS.unshift(did);
                 console.log('[SMGTV] [Token] 就绪, donor='+did+', stream='+t.stream);
-                cb(t)}).catch(function(e){console.warn('[SMGTV] [Token] donor 出错，换下一个:',e&&e.message);next()})})()}
+                done(t)}).catch(function(e){console.warn('[SMGTV] [Token] donor 出错，换下一个:',e&&e.message);next()})})()}
 
     // ===== 3. 构建 URL（v0.19: 直播用裸 manifest + 看门狗刷新 token） =====
     function makeShift(ts){

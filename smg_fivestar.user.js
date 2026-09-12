@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.19
+// @version          0.20
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @author           https://github.com/Nolan180940
 // @match            https://live.kankanews.com/*
@@ -18,7 +18,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.19 ==========");
+    console.log("[SMGTV] ========== v0.20 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -384,10 +384,26 @@
         return d.getFullYear() + "-" + mm + "-" + dd;
     }
 
+    // v0.20: guard against concurrent bootstrap calls trampling each other.
+    // initPlayer can fire multiple times (page load + program switch); without
+    // this, two overlapping scans share _scanOffset and neither reaches yesterday.
+    var _smgTokenPending = null;
     function smgEnsureToken(vue, cb) {
         if (smgTokenValid(_smgTokenCache)) {
             cb(_smgTokenCache);
             return;
+        }
+        if (_smgTokenPending) {
+            _smgTokenPending.push(cb);
+            return;
+        }
+        _smgTokenPending = [cb];
+        function done(t) {
+            var cbs = _smgTokenPending;
+            _smgTokenPending = null;
+            for (var i = 0; i < cbs.length; i++) {
+                try { cbs[i](t); } catch (e) {}
+            }
         }
         // Candidate donor IDs: today's reviewable program first, then known-good
         // history, then a day-by-day backward scan of the programs API (up to
@@ -428,14 +444,25 @@
                 done();
             });
         }
+        // v0.20: scanOffset is a per-call closure variable, NOT a static.
+        // Start at 1 (yesterday): today's reviewable program usually hasn't
+        // aired yet (empty shift_address), scanning it first wastes 2 requests.
+        var scanOffset = 1;
+        var startTime = Date.now();
+        var TIMEOUT_MS = 30000;
         function tryNext() {
+            if (Date.now() - startTime > TIMEOUT_MS) {
+                console.error("[SMGTV] [Token] bootstrap timed out after 30s");
+                done(null);
+                return;
+            }
             if (!queue.length) {
                 // No candidates left — scan one more day back, then retry.
-                scanDay(smgEnsureToken._scanOffset || 0, function() {
-                    smgEnsureToken._scanOffset = (smgEnsureToken._scanOffset || 0) + 1;
-                    if (!queue.length && smgEnsureToken._scanOffset >= SMG_DONOR_SCAN_DAYS) {
+                scanDay(scanOffset, function() {
+                    scanOffset++;
+                    if (!queue.length && scanOffset > SMG_DONOR_SCAN_DAYS) {
                         console.error("[SMGTV] [Token] bootstrap failed: all donors empty");
-                        cb(null);
+                        done(null);
                         return;
                     }
                     if (!queue.length) {
@@ -472,14 +499,13 @@
                 if (SMG_DONOR_IDS[0] !== donorId) SMG_DONOR_IDS.unshift(donorId);
                 console.log("[SMGTV] [Token] ready via donor " + donorId + ", stream=" + t.stream,
                     "exp=" + new Date(t.exp * 1000).toLocaleString());
-                cb(t);
+                done(t);
             }).catch(function(e) {
                 console.warn("[SMGTV] [Token] donor error, trying next:",
                     e && e.message);
                 tryNext();
             });
         }
-        smgEnsureToken._scanOffset = 0;
         tryNext();
     }
 
