@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.20
+// @version          0.21
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @author           https://github.com/Nolan180940
 // @match            https://live.kankanews.com/*
@@ -18,7 +18,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.20 ==========");
+    console.log("[SMGTV] ========== v0.21 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -83,6 +83,19 @@
 
     // ===== 3. Intercept API responses =====
 
+    // v0.21: marker header identifying the script's own API requests, so the
+    // interceptors below skip them (breaks the self-trigger feedback loop:
+    // donor bootstrap requests -> re-patch -> initPlayer -> bootstrap ...).
+    var SMG_OWN_REQ = "X-SMG-Own";
+    function smgIsOwnRequest(urlStr, init) {
+        if (urlStr.indexOf("smgown=1") !== -1) return true;
+        try {
+            var h = (init && init.headers) || {};
+            if (h[SMG_OWN_REQ]) return true;
+        } catch (e) {}
+        return false;
+    }
+
     // --- XHR: re-patch Vue after API responses (can't reliably modify XHR response in-flight) ---
     var origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url) {
@@ -91,6 +104,15 @@
             var xhr = this;
             xhr.addEventListener("readystatechange", function() {
                 if (xhr.readyState === 4 && xhr.status === 200) {
+                    // v0.21: skip re-patch when a player already exists — the page
+                    // fires program/detail on every program switch; re-calling
+                    // initPlayer would destroy the playing stream and rebuild it.
+                    try {
+                        var v = findVue();
+                        if (v && v.player && v.player.config && v.player.config.url) {
+                            return;
+                        }
+                    } catch (e) {}
                     console.log("[SMGTV] XHR response received for:", urlStr.substring(0, 80));
                     // For program detail responses, re-patch with a slight delay
                     // so shift_address gets injected before initPlayer reads it
@@ -105,8 +127,15 @@
     var origFetch = window.fetch;
     window.fetch = function(input, init) {
         var urlStr = typeof input === "string" ? input : (input && input.url) || "";
-        if (urlStr.indexOf("/content/pc/tv/") !== -1) {
+        if (urlStr.indexOf("/content/pc/tv/") !== -1 && !smgIsOwnRequest(urlStr, init)) {
             return origFetch.apply(this, arguments).then(function(resp) {
+                // v0.21: same player-exists guard as XHR above.
+                try {
+                    var v = findVue();
+                    if (v && v.player && v.player.config && v.player.config.url) {
+                        return resp;
+                    }
+                } catch (e) {}
                 console.log("[SMGTV] fetch response received, re-patching Vue...");
                 setTimeout(tryPatch, 50);
                 return resp;
@@ -318,7 +347,7 @@
     // verifies the signature but ALSO gates address fields on request shape:
     // the same signature sent as query params returns code 4001 with empty
     // addresses, while header form returns code 1000 with addresses.
-    function smgApiGet(path, params) {
+    function smgApiGet(path, params, retryLeft) {
         var signed = smgSignParams(params || {});
         var q = Object.keys(params || {}).map(function(k) {
             return encodeURIComponent(k) + "=" + encodeURIComponent(params[k]);
@@ -327,9 +356,21 @@
         var hk;
         for (hk in signed) headers[hk] = signed[hk];
         headers["M-Uuid"] = localStorage.getItem("uuid") || "";
+        // v0.21: marker so our own interceptors skip these requests.
+        headers[SMG_OWN_REQ] = "1";
+        if (retryLeft === undefined) retryLeft = 1;
         return fetch("https://kapi.kankanews.com" + path + (q ? "?" + q : ""), {
             headers: headers
-        }).then(function(resp) { return resp.json(); });
+        }).then(function(resp) { return resp.json(); }).catch(function(e) {
+            // v0.21: retry once on transport failure (CORS preflight flake /
+            // ERR_FAILED with no HTTP status). Server errors (4001/404/...) go
+            // through .then, not here, so no retry storm on bad donors.
+            if (retryLeft > 0) {
+                console.warn("[SMGTV] [API] fetch failed, retrying once:", path);
+                return smgApiGet(path, params, retryLeft - 1);
+            }
+            throw e;
+        });
     }
 
     function smgTokenFromUrl(url) {
@@ -354,13 +395,19 @@
 
     // v0.19: server shortened token TTL (seen 6min). Refresh proactively well
     // before expiry so live playback never hits a 403 mid-stream.
+    // v0.21-fix: CDN actually enforces volcTime (iat+600s, 10min), NOT JWT exp
+    // (12h). Playwright 2026-09-12 proof: old token exp left 11.8h but volcTime
+    // left -189s → manifest 403; fresh token volcTime left 601s → 200.
+    // So validity = min(exp, volcTime) with margin.
     var SMG_TOKEN_REFRESH_MARGIN = 120 * 1000;
-    function smgTokenValid(t) {
-        return !!t && !!t.token && (t.exp * 1000 - Date.now() > SMG_TOKEN_REFRESH_MARGIN);
-    }
     function smgTokenMsLeft(t) {
         if (!t || !t.exp) return 0;
-        return t.exp * 1000 - Date.now();
+        var expLeft = t.exp * 1000 - Date.now();
+        var volcLeft = t.volcTime ? (Number(t.volcTime) * 1000 - Date.now()) : expLeft;
+        return Math.min(expLeft, volcLeft);
+    }
+    function smgTokenValid(t) {
+        return !!t && !!t.token && (smgTokenMsLeft(t) > SMG_TOKEN_REFRESH_MARGIN);
     }
 
     function smgFindDonorId(vue) {
@@ -529,10 +576,27 @@
 
     // v0.19: live watchdog — refresh token + switchURL before expiry, and
     // recover from 403/fatal HLS errors by rebuilding the source.
+    // v0.21: added manifest-403 counting. The old watchdog only watched the
+    // token clock and video.error — but a fresh token can ALSO 403 (IP drift),
+    // in which case HLS retries the same dead URL forever while video.error
+    // stays empty. Counting manifest 403s catches that case.
     var _smgWatchdogTimer = null;
+    var _smgManifest403 = 0;
+    var _smgManifest403Timer = null;
+    function smgNoteManifest403() {
+        _smgManifest403++;
+        if (_smgManifest403Timer) clearTimeout(_smgManifest403Timer);
+        var self = this;
+        // Decay: isolated 403s (network flake) shouldn't accumulate forever.
+        _smgManifest403Timer = setTimeout(function() {
+            _smgManifest403 = 0;
+            _smgManifest403Timer = null;
+        }, 60000);
+    }
     function smgStartLiveWatchdog(vue, player, getUrl) {
         smgStopLiveWatchdog();
         var failures = 0;
+        _smgManifest403 = 0;
         _smgWatchdogTimer = setInterval(function() {
             try {
                 if (!vue.player || vue.player !== player) {
@@ -540,7 +604,16 @@
                     return;
                 }
                 var left = smgTokenMsLeft(_smgTokenCache);
-                if (left < SMG_TOKEN_REFRESH_MARGIN) {
+                // v0.21: trigger on EITHER expiring token OR repeated manifest 403.
+                var needRefresh = left < SMG_TOKEN_REFRESH_MARGIN;
+                if (_smgManifest403 >= 3) {
+                    console.warn("[SMGTV] [Live] manifest 403 x" + _smgManifest403 +
+                        ", forcing token refresh (token still has " +
+                        Math.max(0, Math.round(left / 1000)) + "s left — likely IP drift)");
+                    needRefresh = true;
+                    _smgManifest403 = 0;
+                }
+                if (needRefresh) {
                     console.log("[SMGTV] [Live] token expiring in " + Math.max(0, Math.round(left / 1000)) +
                         "s, refreshing...");
                     _smgTokenCache = null;
@@ -553,6 +626,7 @@
                             Promise.resolve(player.switchURL(url, { seamless: false, currentTime: 0 }))
                                 .then(function() {
                                     failures = 0;
+                                    _smgManifest403 = 0;
                                     if (player.paused) { try { player.play(); } catch (e) {} }
                                     console.log("[SMGTV] [Live] token refresh done");
                                 })
@@ -595,6 +669,47 @@
             clearInterval(_smgWatchdogTimer);
             _smgWatchdogTimer = null;
         }
+    }
+    // v0.21: live manifest 403 counter. Hooks HLS manifestLoader.load and
+    // counts failures whose status is 403 — the watchdog then forces a token
+    // refresh even when the token clock still looks healthy (IP drift case).
+    // Read-only: never rewrites the URL, only observes.
+    function smgHookLiveManifest403(player) {
+        var attempts = 0;
+        var hookTimer = setInterval(function() {
+            attempts++;
+            var hlsPlugin = player.plugins && player.plugins.hls;
+            var hls = hlsPlugin && hlsPlugin.hls;
+            if (!hls || !hls._manifestLoader) {
+                if (attempts > 20) { clearInterval(hookTimer); }
+                return;
+            }
+            clearInterval(hookTimer);
+            var manifestLoader = hls._manifestLoader;
+            if (manifestLoader._smg403Hooked) return;
+            manifestLoader._smg403Hooked = true;
+            var origLoad = manifestLoader.load.bind(manifestLoader);
+            manifestLoader.load = function(url) {
+                var p;
+                try {
+                    p = origLoad.apply(this, arguments);
+                } catch (e) {
+                    throw e;
+                }
+                if (p && typeof p.catch === "function") {
+                    p.catch(function(err) {
+                        var msg = "" + ((err && err.message) || err || "");
+                        var code = err && (err.code || (err.response && err.response.code));
+                        if (code === 403 || msg.indexOf("403") !== -1) {
+                            smgNoteManifest403();
+                            console.warn("[SMGTV] [Live] manifest 403 (" + _smgManifest403 + "/3)");
+                        }
+                    });
+                }
+                return p;
+            };
+            console.log("[SMGTV] [Live] manifest 403 counter hooked");
+        }, 500);
     }
 
     // ===== 4c. Replay: build volc-stream shift URL for past programs =====
@@ -894,12 +1009,15 @@
                             // Live-edge needs no virtual-pos machinery: the manifest is
                             // already a live sliding window. Watchdog keeps the token
                             // fresh instead. Only hook for replay.
+                            // v0.21: live ALSO hooks the manifest loader, but ONLY to
+                            // count 403s for the watchdog — no URL rewriting.
                             if (!isLiveEdge) {
                                 hookManifestLoader(vue.player);
                             } else {
                                 smgStartLiveWatchdog(vue, vue.player, function(tok) {
                                     return smgBuildLiveUrl(tok);
                                 });
+                                smgHookLiveManifest403(vue.player);
                             }
 
                             // Event handlers

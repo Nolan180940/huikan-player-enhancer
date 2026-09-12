@@ -22,7 +22,7 @@
 > 解密出有效 token，CDN 不校验节目版权，任意时间戳均可播放。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.20)
+// SMGTV 直播 + 回放 — Console 版 (v0.21)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -88,18 +88,24 @@
         var e={},k;for(k in ps)e[k]=ps[k];for(k in n)e[k]=n[k];
         var ks=Object.keys(e).sort(),s='';for(var i=0;i<ks.length;i++)if(e[ks[i]]!=null)s+=ks[i]+'='+e[ks[i]]+'&';
         e.sign=md5(md5(s+SECRET));return e}
-    function apiGet(path,ps){var sg=signP(ps||{});ps=ps||{};
+    function apiGet(path,ps,rt){var sg=signP(ps||{});ps=ps||{};
         var q=Object.keys(ps).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(ps[k])}).join('&');
         var hd={'Accept':'application/json, text/plain, */*'},k;
         for(k in sg)hd[k]=sg[k];hd['M-Uuid']=localStorage.getItem('uuid')||'';
-        return fetch('https://kapi.kankanews.com'+path+(q?'?'+q:''),{headers:hd}).then(function(r){return r.json()})}
+        if(rt===undefined)rt=1;
+        return fetch('https://kapi.kankanews.com'+path+(q?'?'+q:''),{headers:hd}).then(function(r){return r.json()}).catch(function(e){
+            if(rt>0){console.warn('[SMGTV] [API] 请求失败，重试一次:',path);return apiGet(path,ps,rt-1)}
+            throw e})}
     function tokFromUrl(url){try{var u=new URL(url),t=u.searchParams.get('token');if(!t)return null;
         var mt=u.pathname.match(/\/live\/([^/]+)\//);if(!mt)return null;
         var pl=JSON.parse(atob(t.split('.')[1]));
         return{token:t,volcSecret:u.searchParams.get('volcSecret'),volcTime:u.searchParams.get('volcTime'),stream:mt[1],exp:pl.exp||0}}catch(e){return null}}
     var REFRESH_MARGIN=120*1000; // v0.19: token TTL 已缩短（实测 6 分钟），提前 2 分钟刷新
-    function tokValid(t){return!!t&&!!t.token&&(t.exp*1000-Date.now()>REFRESH_MARGIN)}
-    function tokLeft(t){return(!t||!t.exp)?0:t.exp*1000-Date.now()}
+    // v0.21-fix: CDN 实际校验的是 volcTime（iat+600s，10分钟），不是 JWT exp（12小时）。
+    // Playwright 2026-09-12 实测：旧 token exp 还剩 11.8h 但 volcTime 已过期 -189s → manifest 403；
+    // 新 token volcTime 剩 601s → 200。有效期取两者最小值。
+    function tokLeft(t){if(!t||!t.exp)return 0;var e=t.exp*1000-Date.now();var v=t.volcTime?(Number(t.volcTime)*1000-Date.now()):e;return Math.min(e,v)}
+    function tokValid(t){return!!t&&!!t.token&&(tokLeft(t)>REFRESH_MARGIN)}
     function findDonor(){var ls=[v.programList,v.currentProgramList,v.playingProgramList];
         for(var i=0;i<ls.length;i++){if(!Array.isArray(ls[i]))continue;
             for(var j=0;j<ls[i].length;j++)if(ls[i][j]&&ls[i][j].is_review===1&&ls[i][j].id)return ls[i][j].id}
@@ -165,21 +171,29 @@
     // 预取 token（页面加载后即开始，TTL 短，靠看门狗续期）
     ensureTok(function(t){if(t)console.log('[SMGTV] ✅ token 已就绪，可点击节目播放')});
     // v0.19: 直播看门狗 — token 快过期则刷新并切源；media error 4 则重建恢复
-    var _wdTmr=null;
+    // v0.21: 加 manifest 403 计数。新 token 也可能 403（IP 漂移），此时 HLS 会用同一死 URL 无限重试，
+    // 而 video.error 为空、旧看门狗看不到。累计 3 次 403 即强制刷新 token。
+    var _wdTmr=null,_m403=0,_m403Tmr=null;
     function stopWd(){if(_wdTmr){clearInterval(_wdTmr);_wdTmr=null}}
+    function note403(){_m403++;if(_m403Tmr)clearTimeout(_m403Tmr);
+        _m403Tmr=setTimeout(function(){_m403=0;_m403Tmr=null},60000)}
     function startWd(){
-        stopWd();var fails=0;
+        stopWd();var fails=0;_m403=0;
         _wdTmr=setInterval(function(){
             try{
                 var pl=v.player;if(!pl)return;
-                if(tokLeft(_tok)<REFRESH_MARGIN){
+                var needRef=tokLeft(_tok)<REFRESH_MARGIN;
+                if(_m403>=3){
+                    console.warn('[SMGTV] [Live] manifest 403 x'+_m403+'，强制刷新 token（token 剩余 '+Math.max(0,Math.round(tokLeft(_tok)/1000))+'s，多半是 IP 漂移）');
+                    needRef=true;_m403=0}
+                if(needRef){
                     console.log('[SMGTV] [Live] token 将过期，刷新中…');
                     _tok=null;
                     ensureTok(function(t){
                         if(!t||!v.player||v.player!==pl)return;
                         var url=makeLive();if(!url||typeof pl.switchURL!=='function')return;
                         Promise.resolve(pl.switchURL(url,{seamless:false,currentTime:0})).then(function(){
-                            fails=0;if(pl.paused)try{pl.play()}catch(e){}
+                            fails=0;_m403=0;if(pl.paused)try{pl.play()}catch(e){}
                             console.log('[SMGTV] [Live] token 已刷新')}).catch(function(e){console.error('[SMGTV] [Live] 刷新失败:',e&&e.message)})});
                     return}
                 var vd=pl.video;
@@ -194,6 +208,23 @@
             }catch(e){}
         },30000);
         console.log('[SMGTV] [Live] 看门狗已启动')}
+    // v0.21: 直播 manifest 403 计数器（只读观察，不改 URL）
+    function hookLive403(pl){
+        var n=0;var t=setInterval(function(){
+            n++;var hls=pl.plugins&&pl.plugins.hls&&pl.plugins.hls.hls;
+            if(!hls||!hls._manifestLoader){if(n>20)clearInterval(t);return}
+            clearInterval(t);var ml=hls._manifestLoader;
+            if(ml._smg403Hooked)return;ml._smg403Hooked=true;
+            var ol=ml.load.bind(ml);
+            ml.load=function(url){
+                var p;try{p=ol.apply(this,arguments)}catch(e){throw e}
+                if(p&&typeof p.catch==='function')p.catch(function(err){
+                    var msg=''+((err&&err.message)||err||'');
+                    var code=err&&(err.code||(err.response&&err.response.code));
+                    if(code===403||msg.indexOf('403')!==-1){
+                        note403();console.warn('[SMGTV] [Live] manifest 403 ('+_m403+'/3)')}});
+                return p};
+            console.log('[SMGTV] [Live] manifest 403 计数器已挂载')},500)}
 
     // ===== 4. 拦截 initPlayer（v0.19: 直播用裸 manifest + 看门狗，回放走节目起点） =====
     var origInit=v.initPlayer;
@@ -306,7 +337,7 @@
                 v.player.on('ended',function(){
                     if(v.programObj.play===0&&v.playNextProgram)v.playNextProgram()
                 });
-                if(isLive)startWd();
+                if(isLive){startWd();hookLive403(v.player)}
                 setTimeout(function(){v.player.play()},200);
                 return;
                 }catch(e){console.error('[SMGTV] [回放] 失败:',e)}
