@@ -11,8 +11,10 @@ When watching Five-Star Sports and other SMG channels on [Kankan News](https://l
 ### ① Tampermonkey Script (Recommended)
 
 1. Install the [Tampermonkey](https://www.tampermonkey.net/) browser extension
-2. Click → [Install script](https://github.com/Nolan180940/smg-f1-unlock/raw/refs/heads/master/smg_fivestar.user.js)
+2. Click → [Install script (Codeberg)](https://codeberg.org/Nolan180940/f1-live/raw/branch/master/smg_fivestar.user.js)
 3. Open [Kankan News](https://live.kankanews.com/huikan?id=10) and it takes effect automatically
+
+> 📦 The primary public repo has moved to Codeberg: [Nolan180940/f1-live](https://codeberg.org/Nolan180940/f1-live). The GitHub repo is now private and kept as a backup only.
 
 **Features:**
 - ✅ Bypass copyright restrictions (`is_shield` / `is_review` / `copyright_image`)
@@ -22,7 +24,9 @@ When watching Five-Star Sports and other SMG channels on [Kankan News](https://l
 - ✅ Auto re-patch on SPA route changes
 - ✅ Safari / Stay compatible
 
-> Current version v0.19, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> Current version v0.21, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.21 fix: token validity now uses `min(exp, volcTime)` (the CDN actually enforces `volcTime`, ~10 min, not the JWT `exp` of 12h) + live manifest-403 circuit-breaker refresh.
 
 ---
 
@@ -38,10 +42,10 @@ Don't want to install any extension? Paste code directly into the browser Consol
 
 | Mode | Features | Code |
 |------|------|------|
-| **A. Live + Replay** (Recommended) | Auto-play live on open (auto token refresh) + click historical programs for replay + progress bar seeking | [`CONSOLE.md` Mode A](./CONSOLE.md#模式-a直播--回放v019推荐) |
+| **A. Live + Replay** (Recommended) | Auto-play live on open (auto token refresh) + click historical programs for replay + progress bar seeking | [`CONSOLE.md` Mode A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. Live only** | Backup lite version (deprecated — server has emptied stream URLs since v0.18, only usable for other channels, NOT for Five-Star Sports F1 live; kept as backup for other channels) | [`CONSOLE.md` Mode B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> Current version v0.19. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
+> Current version v0.21. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
 
 ---
 
@@ -70,6 +74,17 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **iOS** Safari (Stay) | ✅ | ✅ | Tested, must enable "Request Desktop Website" |
 | **Android** Kiwi Browser + Tampermonkey | ✅ | ✅ | Theoretically compatible |
 | **Firefox** | ⚠️ | ⚠️ | Untested |
+
+---
+
+## Disclaimer
+
+- This project is for learning, research and technical discussion only. Users must ensure their use complies with local laws and the website's terms of service.
+- Please support official broadcasts: if F1 or other programs are officially licensed in your region, prefer the licensed channels.
+- The author is not liable for any account, legal, direct or indirect loss arising from the use of this project; use at your own risk.
+- If you are a rights holder and believe this project infringes your rights, please contact via Issues and it will be handled promptly.
+
+> ⚠️ Not legal advice. Consult a licensed attorney for formal legal opinions.
 
 ---
 

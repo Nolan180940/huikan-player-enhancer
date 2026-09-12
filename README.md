@@ -11,8 +11,10 @@
 ### ① Tampermonkey 脚本（推荐）
 
 1. 安装 [Tampermonkey](https://www.tampermonkey.net/) 浏览器插件
-2. 点击 → [安装脚本](https://github.com/Nolan180940/smg-f1-unlock/raw/refs/heads/master/smg_fivestar.user.js)
+2. 点击 → [安装脚本（Codeberg）](https://codeberg.org/Nolan180940/f1-live/raw/branch/master/smg_fivestar.user.js)
 3. 打开 [看看新闻](https://live.kankanews.com/huikan?id=10) 即可自动生效
+
+> 📦 主仓库已迁移至 Codeberg（公开）：[Nolan180940/f1-live](https://codeberg.org/Nolan180940/f1-live)。GitHub 仓库已设为私有，仅作备份。
 
 **功能：**
 - ✅ 绕过版权限制（`is_shield` / `is_review` / `copyright_image`）
@@ -22,7 +24,9 @@
 - ✅ SPA 路由切换自动重新打补丁
 - ✅ Safari / Stay 兼容
 
-> 当前版本 v0.19，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> 当前版本 v0.21，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.21 修复：token 有效期改用 `min(exp, volcTime)`（CDN 实际校验 `volcTime`，约 10 分钟，而非 JWT `exp` 的 12 小时）+ 直播 manifest 403 熔断刷新。
 
 ---
 
@@ -38,10 +42,10 @@
 
 | 模式 | 功能 | 代码 |
 |------|------|------|
-| **A. 直播 + 回放**（推荐） | 打开即播当前直播（token 自动刷新）+ 点击历史节目回放 + 进度条拖动 | [`CONSOLE.md` 模式 A](./CONSOLE.md#模式-a直播--回放v019推荐) |
+| **A. 直播 + 回放**（推荐） | 打开即播当前直播（token 自动刷新）+ 点击历史节目回放 + 进度条拖动 | [`CONSOLE.md` 模式 A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. 仅直播** | 备用精简版（不再使用，v0.18 起服务端已清空流地址，仅其他频道可用，五星体育F1直播模式B不可用，仅为其他频道保留备用） | [`CONSOLE.md` 模式 B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> 当前版本 v0.19。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
+> 当前版本 v0.21。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
 
 ---
 
@@ -70,6 +74,17 @@
 | **iOS** Safari（Stay） | ✅ | ✅ | 已测试，必须开启"请求桌面网站" |
 | **Android** Kiwi Browser + Tampermonkey | ✅ | ✅ | 理论兼容 |
 | **Firefox** | ⚠️ | ⚠️ | 未测试 |
+
+---
+
+## 免责声明
+
+- 本项目仅供学习研究与技术交流，使用者需自行确保符合所在地法律法规与网站服务条款。
+- 请支持正版：如所在地区有 F1 等赛事的正版授权渠道，请优先使用正版观看。
+- 作者不对使用本项目导致的账号、法律或任何直接／间接损失负责；使用即视为自愿承担全部风险。
+- 如权利人认为本项目侵权，请通过 Issues 联系，作者将及时处理。
+
+> ⚠️ 非法律建议。如需正式法律意见，请咨询执业律师。
 
 ---
 
