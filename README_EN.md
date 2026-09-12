@@ -24,7 +24,10 @@ Improves the viewing experience on [Kankanews web](https://live.kankanews.com/hu
 - ✅ Auto re-adapt on SPA route changes
 - ✅ Safari / Stay compatible
 
-> Current version v0.23, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> Current version v0.24, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.24: fixed catch-up not recovering after a 403 drop (threshold was too high; now a single
+> manifest 403 triggers a credential refresh + seamless resume at the same position).
 >
 > v0.23: fixed catch-up clicks doing nothing. The page periodically rebuilds the program list
 > (new items have `can_review=0`), and its own `changeProgram()` begins with
@@ -57,7 +60,7 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **A. Live + Catch-up** (Recommended) | Auto-play live on open (auto credential refresh) + click historical programs for catch-up + progress bar seeking | [`CONSOLE.md` Mode A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. Live only** | Backup lite version (page structure changed; only works for some channels; kept as backup) | [`CONSOLE.md` Mode B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> Current version v0.23. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
+> Current version v0.24. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
 
 ---
 
@@ -73,7 +76,7 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **Overlay mask still showing** | `.image-mask` not hidden | The site may have renamed the class. DevTools → Elements → search the overlay element, add the new class to the CSS |
 | **Stay injection not working** | No `[SMGTV]` logs | Stay script settings → injection mode → change to **Page** (not Auto / Content) |
 | **Catch-up click does nothing** | Clicking a past program has no effect | Fixed in v0.23. Playable fields are re-applied after each list refresh |
-| **Catch-up black screen mid-playback** | Stalls halfway (~9 min) with "network error, try refreshing" | Fixed in v0.22. Catch-up now refreshes the credential and resumes at the same position |
+| **Catch-up black screen mid-playback** | Stalls halfway (~9 min) with "network error, try refreshing" | Fixed in v0.22 (v0.24 lowered the 403 threshold for faster recovery). Catch-up refreshes the credential and resumes at the same position |
 | **Stream URL resolves empty** | Address field decrypts to empty string | Handled since v0.13+ for catch-up — credentials are obtained from catch-up addresses instead |
 
 ---

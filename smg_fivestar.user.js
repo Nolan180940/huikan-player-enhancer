@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.23
+// @version          0.24
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.23 ==========");
+    console.log("[SMGTV] ========== v0.24 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -620,6 +620,12 @@
     // stays empty. Counting manifest 403s catches that case.
     var _smgWatchdogTimer = null;
     var _smgManifest403 = 0;
+    // v0.23-fix: one rejected manifestLoader.load already represents xgplayer's
+    // internal 3 retries against the SAME dead URL (originError.retryCount=3),
+    // and the player gives up after a few loads — so a threshold of 3 is never
+    // reached. A manifest 403 means the URL was rejected, retrying is pointless:
+    // refresh on the FIRST one.
+    var SMG_MANIFEST_403_LIMIT = 1;
     var _smgManifest403Timer = null;
     // v0.22: xgplayer wraps the HLS error. The real HTTP status lives at
     // err.ext.httpCode (confirmed on the live site: errorCode 2100,
@@ -659,7 +665,7 @@
                 var left = smgTokenMsLeft(_smgTokenCache);
                 // v0.21: trigger on EITHER expiring token OR repeated manifest 403.
                 var needRefresh = left < SMG_TOKEN_REFRESH_MARGIN;
-                if (_smgManifest403 >= 3) {
+                if (_smgManifest403 >= SMG_MANIFEST_403_LIMIT) {
                     console.warn("[SMGTV] [Live] manifest 403 x" + _smgManifest403 +
                         ", forcing token refresh (token still has " +
                         Math.max(0, Math.round(left / 1000)) + "s left — likely IP drift)");
@@ -739,7 +745,7 @@
                 }
                 var left = smgTokenMsLeft(_smgTokenCache);
                 var needRefresh = left < SMG_TOKEN_REFRESH_MARGIN;
-                if (_smgManifest403 >= 3) {
+                if (_smgManifest403 >= SMG_MANIFEST_403_LIMIT) {
                     console.warn("[SMGTV] [Replay] manifest 403 x" + _smgManifest403 +
                         ", forcing token refresh (token still has " +
                         Math.max(0, Math.round(left / 1000)) + "s left)");
@@ -808,7 +814,7 @@
                     p.catch(function(err) {
                         if (smgIs403(err)) {
                             smgNoteManifest403();
-                            console.warn("[SMGTV] [Live] manifest 403 (" + _smgManifest403 + "/3)");
+                            console.warn("[SMGTV] [Live] manifest 403 (" + _smgManifest403 + "/" + SMG_MANIFEST_403_LIMIT + ")");
                         }
                     });
                 }
@@ -1111,7 +1117,7 @@
                                             result.catch(function(err) {
                                                 if (smgIs403(err)) {
                                                     smgNoteManifest403();
-                                                    console.warn("[SMGTV] [Replay] manifest 403 (" + _smgManifest403 + "/3)");
+                                                    console.warn("[SMGTV] [Replay] manifest 403 (" + _smgManifest403 + "/" + SMG_MANIFEST_403_LIMIT + ")");
                                                 }
                                             });
                                         }
