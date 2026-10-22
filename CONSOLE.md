@@ -22,7 +22,7 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.25)
+// SMGTV 直播 + 回放 — Console 版 (v0.26)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -260,16 +260,23 @@
         console.log('[SMGTV] [回看] 看门狗已启动')}
 
     // ===== 4. 拦截 initPlayer（v0.19: 直播用裸 manifest + 看门狗，回放走节目起点） =====
+    // v0.26: in-flight 幂等。页面一切节目连发 2-3 个 tv/* 请求，每个都调 initPlayer，
+    // 而 token 自举是异步的 → 旧版会建 3 个播放器互相撕扯 = 有画面但一直转圈。
+    var _initKey=null;
     var origInit=v.initPlayer;
     v.initPlayer=function(){
         var p=v.programObj;
         if(p&&p.start_time){
             var self=this,args=arguments;
+            var key=p.id+':'+p.start_time;
+            if(_initKey&&_initKey===key){console.log('[SMGTV] initPlayer 重复调用已跳过:',key);return}
+            _initKey=key;
             var isLive0=p.play!==0;
             ensureTok(function(t){
-                if(!t){console.error('[SMGTV] 无 token，回退原 initPlayer');return origInit.apply(self,args)}
+                if(!t){_initKey=null;console.error('[SMGTV] 无 token，回退原 initPlayer');return origInit.apply(self,args)}
+                if(_initKey!==key){console.log('[SMGTV] 已被更新的 initPlayer 取代，放弃构建:',key);return}
                 var url=isLive0?makeLive():makeShift(p.start_time);
-                if(!url){console.error('[SMGTV] URL 构建失败');return}
+                if(!url){_initKey=null;console.error('[SMGTV] URL 构建失败');return}
                 try{
                 var isLive=p.play!==0;
                 var pStart=isLive?Math.floor(Date.now()/1000):p.start_time;
@@ -381,11 +388,13 @@
                 });
                 if(isLive){startWd();hookLive403(v.player)}else{startReplayWd(function(){return v.player&&v.player._smgReplayPos?v.player._smgReplayPos():null})}
                 setTimeout(function(){v.player.play()},200);
+                _initKey=null;
                 return;
-                }catch(e){console.error('[SMGTV] [回放] 失败:',e)}
+                }catch(e){_initKey=null;console.error('[SMGTV] [回放] 失败:',e)}
             });
             return;
         }
+        _initKey=null;
         return origInit.apply(this,arguments);
     };
 

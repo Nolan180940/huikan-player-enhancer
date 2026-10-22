@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.25
+// @version          0.26
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.25 ==========");
+    console.log("[SMGTV] ========== v0.26 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -864,6 +864,11 @@
     // This makes each poll fetch segments from the CURRENT playback position, enabling infinite replay.
     // For seek: switch the complete HLS source so old MSE data cannot remain on screen.
     var _initPlayerPatched = false;
+    // v0.26: in-flight guard. tryPatch can fire 2-3 times per program switch
+    // (programs + program/detail + fetch), each calling initPlayer while the
+    // first token bootstrap is still async. Without this, every callback does
+    // destroyPlayer + new player and they tear each other down = endless spinner.
+    var _smgInitInFlight = null;
     function patchInitPlayer(vue) {
         if (_initPlayerPatched) return;
         if (!vue || typeof vue.initPlayer !== "function") return;
@@ -872,6 +877,13 @@
         vue.initPlayer = function() {
             try {
                 var pObj = vue.programObj;
+                // Same program already building/built? skip the duplicate call.
+                var progKey = pObj && (pObj.id + ":" + pObj.start_time);
+                if (_smgInitInFlight && _smgInitInFlight.key === progKey) {
+                    console.log("[SMGTV] [Replay] initPlayer already in flight for", progKey, "— skipping duplicate");
+                    return;
+                }
+                _smgInitInFlight = { key: progKey };
                 // Any program with start_time — create player directly via donor token.
                 // v0.18: server emptied ch10 live_address, so the old "steal token from
                 // live player URL" path is dead. smgEnsureToken fetches a donor
@@ -888,8 +900,16 @@
                     var wantStart = isLiveEdge ? (Math.floor(Date.now() / 1000) - 30) : pObj.start_time;
                     smgEnsureToken(vue, function(t) {
                         if (!t) {
+                            _smgInitInFlight = null;
                             console.error("[SMGTV] [Replay] no token, falling back to orig initPlayer");
                             return origInitPlayer.apply(self, args);
+                        }
+                        // A newer initPlayer call for another program may have
+                        // started while this token fetch was in flight — don't
+                        // clobber it.
+                        if (!_smgInitInFlight || _smgInitInFlight.key !== progKey) {
+                            console.log("[SMGTV] [Replay] superseded by newer initPlayer, aborting build for", progKey);
+                            return;
                         }
                         var shiftUrl = isLiveEdge ? smgBuildLiveUrl(t) : smgBuildShiftUrl(t, wantStart);
                         if (shiftUrl) {
@@ -1188,15 +1208,20 @@
                                 "startTime:", programStartTime,
                                 "duration:", (programEndTime - programStartTime) + "s",
                                 "url:", shiftUrl.substring(0, 80));
+                            _smgInitInFlight = null;
                             return;
                         }
                         console.warn("[SMGTV] [Replay] shift URL build failed, falling back to orig initPlayer");
+                        _smgInitInFlight = null;
                         return origInitPlayer.apply(self, args);
                     });
                     // Token fetch is async; tell the caller we handled it.
                     return;
                 }
+                // Not our path (no start_time) — clear the guard and defer.
+                _smgInitInFlight = null;
             } catch(e) {
+                _smgInitInFlight = null;
                 console.error("[SMGTV] [Replay] initPlayer intercept error:", e);
             }
             return origInitPlayer.apply(this, arguments);
@@ -1241,10 +1266,16 @@
             document.addEventListener("visibilitychange", vue.pageVisibilityChange);
         }
 
-        // Init player
-        if (!vue.player && vue.programObj && vue.programObj.id) {
+        // Init player — but never while one already exists or is being built.
+        // v0.26: the page fires 2-3 /content/pc/tv/* responses per program
+        // switch; each used to call initPlayer again while the first token
+        // bootstrap was still async → 3 players built in a row, each tearing
+        // down the previous one = endless spinner with picture but no playback.
+        if (!vue.player && !_smgInitInFlight && vue.programObj && vue.programObj.id) {
             console.log("[SMGTV] Calling initPlayer()...");
             try { vue.initPlayer(); } catch(e) { console.error("[SMGTV] initPlayer error:", e); }
+        } else if (vue.player || _smgInitInFlight) {
+            console.log("[SMGTV] Player exists or building — skipping duplicate initPlayer");
         }
 
         vue.$forceUpdate();
