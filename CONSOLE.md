@@ -22,7 +22,7 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.27)
+// SMGTV 直播 + 回放 — Console 版 (v0.28)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -181,7 +181,22 @@
     // v0.21: 加 manifest 403 计数。新 token 也可能 403（IP 漂移），此时 HLS 会用同一死 URL 无限重试，
     // 而 video.error 为空、旧看门狗看不到。累计 3 次 403 即强制刷新 token。
     var _wdTmr=null,_m403=0,_m403Tmr=null,M403_LIMIT=1;
-    function stopWd(){if(_wdTmr){clearInterval(_wdTmr);_wdTmr=null}}
+    function stopWd(){if(_wdTmr){clearInterval(_wdTmr);_wdTmr=null}if(_monTmr){clearInterval(_monTmr);_monTmr=null}}
+    // v0.28: 秒级监控。每秒一行：paused/currentTime增量/readyState/缓冲/error/token剩余/403计数。
+    // 30秒看门狗只看快照，定位转圈必须看逐秒。
+    var _monTmr=null,_lastCt=null;
+    function startMon(tag,pl){
+        if(_monTmr)clearInterval(_monTmr);_lastCt=null;
+        _monTmr=setInterval(function(){
+            try{
+                if(!v.player||v.player!==pl){clearInterval(_monTmr);_monTmr=null;return}
+                var vd=pl.video,ct=vd?vd.currentTime:-1,dCt=(_lastCt===null)?0:(ct-_lastCt);_lastCt=ct;
+                var be=-1;try{if(vd&&vd.buffered&&vd.buffered.length)be=vd.buffered.end(vd.buffered.length-1)}catch(e){}
+                var err=(vd&&vd.error)?(vd.error.code+'/'+(vd.error.message||'').slice(0,40)):'-';
+                console.log('[SMGTV] [Mon]['+tag+'] paused='+(vd?vd.paused:'?')+' ct='+(typeof ct==='number'?ct.toFixed(1):ct)+' dCt='+dCt.toFixed(1)+' rs='+(vd?vd.readyState:'?')+' buf='+(typeof be==='number'?be.toFixed(1):be)+' err='+err+' tokLeft='+Math.max(0,Math.round(tokLeft(_tok)/1000))+'s m403='+_m403);
+            }catch(e){}
+        },1000);
+        console.log('[SMGTV] [Mon] 秒级监控已启动 ('+tag+')')}
     // v0.22: xgplayer 包装了 HLS 错误，真实 HTTP 状态在 err.ext.httpCode（实测 errorCode 2100/errorType network）
     function is403(err){try{if(!err)return false;if(err.ext&&err.ext.httpCode===403)return true;
         if(err.code===403)return true;if(err.response&&err.response.code===403)return true;
@@ -395,6 +410,7 @@
                 });
                 if(isLive){startWd();hookLive403(v.player)}else{startReplayWd(function(){return v.player&&v.player._smgReplayPos?v.player._smgReplayPos():null})}
                 setTimeout(function(){v.player.play()},200);
+                startMon(isLive?'live':'replay',v.player);
                 _initKey=null;
                 return;
                 }catch(e){_initKey=null;console.error('[SMGTV] [回放] 失败:',e)}

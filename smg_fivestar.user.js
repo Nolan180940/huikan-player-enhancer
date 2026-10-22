@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.27
+// @version          0.28
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.27 ==========");
+    console.log("[SMGTV] ========== v0.28 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -738,6 +738,54 @@
             clearInterval(_smgWatchdogTimer);
             _smgWatchdogTimer = null;
         }
+        if (_smgMonitorTimer) {
+            clearInterval(_smgMonitorTimer);
+            _smgMonitorTimer = null;
+        }
+    }
+    // v0.28: per-second playback monitor. Logs one line per second while a
+    // player exists: wall time, paused, currentTime (+delta vs last tick),
+    // readyState, buffered end, video.error, token seconds left, manifest-403
+    // count. This is what finally shows WHERE a stall happens — the 30s
+    // watchdog only sees snapshots, this shows the exact second it freezes.
+    var _smgMonitorTimer = null;
+    var _smgLastCt = null;
+    var _smgLastTick = 0;
+    function smgStartMonitor(vue, player, tag) {
+        if (_smgMonitorTimer) clearInterval(_smgMonitorTimer);
+        _smgLastCt = null;
+        _smgLastTick = Date.now();
+        _smgMonitorTimer = setInterval(function() {
+            try {
+                if (!vue.player || vue.player !== player) {
+                    clearInterval(_smgMonitorTimer);
+                    _smgMonitorTimer = null;
+                    return;
+                }
+                var now = Date.now();
+                var vd = player.video;
+                var ct = vd ? vd.currentTime : -1;
+                var dCt = (_smgLastCt === null) ? 0 : (ct - _smgLastCt);
+                _smgLastCt = ct;
+                var bufEnd = -1;
+                try {
+                    if (vd && vd.buffered && vd.buffered.length) {
+                        bufEnd = vd.buffered.end(vd.buffered.length - 1);
+                    }
+                } catch (e) {}
+                var err = (vd && vd.error) ? (vd.error.code + "/" + (vd.error.message || "").slice(0, 40)) : "-";
+                var left = Math.max(0, Math.round(smgTokenMsLeft(_smgTokenCache) / 1000));
+                console.log("[SMGTV] [Mon][" + tag + "] t+" + Math.round((now - _smgLastTick) / 1000) +
+                    "s paused=" + (vd ? vd.paused : "?") +
+                    " ct=" + (typeof ct === "number" ? ct.toFixed(1) : ct) +
+                    " dCt=" + dCt.toFixed(1) +
+                    " rs=" + (vd ? vd.readyState : "?") +
+                    " buf=" + (typeof bufEnd === "number" ? bufEnd.toFixed(1) : bufEnd) +
+                    " err=" + err +
+                    " tokLeft=" + left + "s m403=" + _smgManifest403);
+            } catch (e) {}
+        }, 1000);
+        console.log("[SMGTV] [Mon] per-second monitor started (" + tag + ")");
     }
     // v0.22: replay watchdog. Replay streams use the SAME 10-min volcTime token
     // as live, but a program can run 40-90 min. Without refresh the token expires
@@ -1233,6 +1281,7 @@
                                 "startTime:", programStartTime,
                                 "duration:", (programEndTime - programStartTime) + "s",
                                 "url:", shiftUrl.substring(0, 80));
+                            smgStartMonitor(vue, vue.player, isLiveEdge ? "live" : "replay");
                             _smgInitInFlight = null;
                             return;
                         }

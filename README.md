@@ -24,7 +24,9 @@
 - ✅ SPA 路由切换自动重新适配
 - ✅ Safari / Stay 兼容
 
-> 当前版本 v0.27，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> 当前版本 v0.28，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.28：新增秒级播放监控（`[Mon]`）。每秒一行（paused/时间推进/缓冲/error/token 剩余/403 计数），转圈时一眼看出卡在哪一秒。error 4 重建逻辑保持 v0.27 不变。
 >
 > v0.27：修复播一会儿转圈（error 4）。wxty 分片时间戳会 trip transmuxer 的 remux导致解码失败；旧看门狗误判为 token 问题白刷 3 次后放弃。现 error 4 不再刷 token改为重建播放器让 transmux 重来（最多 2 次）。
 >
@@ -62,7 +64,7 @@
 | **A. 直播 + 回看**（推荐） | 打开即播当前直播（凭证自动刷新）+ 点击历史节目回看 + 进度条拖动 | [`CONSOLE.md` 模式 A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. 仅直播** | 备用精简版（页面结构变化后仅部分频道可用，保留备用） | [`CONSOLE.md` 模式 B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> 当前版本 v0.27。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
+> 当前版本 v0.28。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
 
 ---
 

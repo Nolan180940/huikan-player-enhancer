@@ -24,7 +24,9 @@ Improves the viewing experience on [Kankanews web](https://live.kankanews.com/hu
 - ✅ Auto re-adapt on SPA route changes
 - ✅ Safari / Stay compatible
 
-> Current version v0.27, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> Current version v0.28, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.28: per-second playback monitor (`[Mon]`). One line per second (paused/time delta/buffer/error/token left/403 count) so a spinner can be pinned to the exact second. Error-4 rebuild logic unchanged from v0.27.
 >
 > v0.27: fixed mid-playback spinner (error 4). wxty segment timestamps trip the transmuxer remux causing decode failure; the old watchdog mistook it for a token problem and burned 3 refreshes then gave up. Now error 4 no longer refreshes the token — the player is rebuilt instead (max 2 attempts).
 >
@@ -69,7 +71,7 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **A. Live + Catch-up** (Recommended) | Auto-play live on open (auto credential refresh) + click historical programs for catch-up + progress bar seeking | [`CONSOLE.md` Mode A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. Live only** | Backup lite version (page structure changed; only works for some channels; kept as backup) | [`CONSOLE.md` Mode B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> Current version v0.27. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
+> Current version v0.28. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
 
 ---
 
