@@ -24,7 +24,12 @@ Improves the viewing experience on [Kankanews web](https://live.kankanews.com/hu
 - ✅ Auto re-adapt on SPA route changes
 - ✅ Safari / Stay compatible
 
-> Current version v0.24, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> Current version v0.25, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.25: fixed total outage after the Oct 2026 page upgrade. The page bundle moved to `v2.45.2`;
+> tokens minted with the old signature version (`2.42.23`) are rejected by the CDN with 403,
+> and bare manifests (no `startTime`) are rejected too. The signature version now tracks the
+> page, and live uses `startTime=now-30` again (200 with `startTime`).
 >
 > v0.24: fixed catch-up not recovering after a 403 drop (threshold was too high; now a single
 > manifest 403 triggers a credential refresh + seamless resume at the same position).
@@ -60,7 +65,7 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **A. Live + Catch-up** (Recommended) | Auto-play live on open (auto credential refresh) + click historical programs for catch-up + progress bar seeking | [`CONSOLE.md` Mode A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. Live only** | Backup lite version (page structure changed; only works for some channels; kept as backup) | [`CONSOLE.md` Mode B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> Current version v0.24. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
+> Current version v0.25. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
 
 ---
 

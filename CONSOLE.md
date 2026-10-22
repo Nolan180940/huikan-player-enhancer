@@ -22,7 +22,7 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.24)
+// SMGTV 直播 + 回放 — Console 版 (v0.25)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -48,7 +48,7 @@
     // 服务端已清空 ch10 live_address，无法再从直播播放器获取 token。
     // 改为：找一个官方回放节目（is_review=1）的 shift_address，RSA 解密出 token。
     var PUB='-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDP5hzPUW5RFeE2xBT1ERB3hHZI\nVotn/qatWhgc1eZof09qKjElFN6Nma461ZAwGpX4aezKP8Adh4WJj4u2O54xCXDt\nwzKRqZO2oNZkuNmF2Va8kLgiEQAAcxYc8JgTN+uQQNpsep4n/o1sArTJooZIF17E\ntSqSgXDcJ7yDj5rc7wIDAQAB\n-----END PUBLIC KEY-----';
-    var SECRET='28c8edde3d61a0411511d3b1866f0636',VER='2.42.23';
+    var SECRET='28c8edde3d61a0411511d3b1866f0636',VER='2.45.2'; // v0.25: 跟随页面版本（旧版签出的 token 会被 CDN 403）
     var _tok=null;
     function md5(s){ // 精简 MD5（与服务端签名算法一致）
         function rl(n,c){return(n<<c)|(n>>>(32-c))}
@@ -157,7 +157,7 @@
                 console.log('[SMGTV] [Token] 就绪, donor='+did+', stream='+t.stream);
                 done(t)}).catch(function(e){console.warn('[SMGTV] [Token] donor 出错，换下一个:',e&&e.message);next()})})()}
 
-    // ===== 3. 构建 URL（v0.19: 直播用裸 manifest + 看门狗刷新 token） =====
+    // ===== 3. 构建 URL（v0.25: 直播也带 startTime=now-30，裸 manifest 会被 CDN 403） =====
     function makeShift(ts){
         if(!tokValid(_tok)){console.error('[SMGTV] token 未就绪，请稍后重试');return null}
         return 'https://volc-stream.kksmg.com/live/'+_tok.stream
@@ -171,7 +171,8 @@
         return 'https://volc-stream.kksmg.com/live/'+_tok.stream
             +'/index.m3u8?token='+_tok.token
             +'&volcSecret='+_tok.volcSecret
-            +'&volcTime='+_tok.volcTime;
+            +'&volcTime='+_tok.volcTime
+            +'&startTime='+(Math.floor(Date.now()/1000)-30);
     }
     window.makeShift=makeShift;window.makeLive=makeLive;
     // 预取 token（页面加载后即开始，TTL 短，靠看门狗续期）

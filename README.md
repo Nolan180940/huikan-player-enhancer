@@ -24,7 +24,9 @@
 - ✅ SPA 路由切换自动重新适配
 - ✅ Safari / Stay 兼容
 
-> 当前版本 v0.24，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> 当前版本 v0.25，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.25：修复 2026-10 页面升级后的全灭。页面 bundle 升级到 `v2.45.2`，旧版签名（`2.42.23`）签出的 token 会被 CDN 直接 403；同时裸 manifest（无 `startTime`）也被拒。现签名版本跟随页面，直播改回 `startTime=now-30` 形态（带 `startTime` 即 200）。
 >
 > v0.24：修复回看 403 断流后不自动恢复（触发阈值过高，改为一遇 manifest 403 即刷新凭证并原位续播）。
 >
@@ -56,7 +58,7 @@
 | **A. 直播 + 回看**（推荐） | 打开即播当前直播（凭证自动刷新）+ 点击历史节目回看 + 进度条拖动 | [`CONSOLE.md` 模式 A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. 仅直播** | 备用精简版（页面结构变化后仅部分频道可用，保留备用） | [`CONSOLE.md` 模式 B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> 当前版本 v0.24。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
+> 当前版本 v0.25。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
 
 ---
 

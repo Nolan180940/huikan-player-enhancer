@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.24
+// @version          0.25
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.24 ==========");
+    console.log("[SMGTV] ========== v0.25 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -254,7 +254,10 @@
         "tSqSgXDcJ7yDj5rc7wIDAQAB\n" +
         "-----END PUBLIC KEY-----";
     var SMG_API_SECRET = "28c8edde3d61a0411511d3b1866f0636";
-    var SMG_API_VERSION = "2.42.23";
+    // v0.25: page bundle upgraded to v2.45.2 (2026-10). Tokens minted with the
+    // old version header are rejected by the CDN (403 even when fresh), so the
+    // signature version must track the page.
+    var SMG_API_VERSION = "2.45.2";
     var SMG_DONOR_IDS = [2215494, 2215102, 2213967];
     var SMG_DONOR_SCAN_DAYS = 7;
     var _smgTokenCache = null;
@@ -603,13 +606,18 @@
             "&startTime=" + startTime;
     }
 
-    // v0.19: bare live manifest (native sliding window, no startTime).
+    // v0.25: live uses startTime=now-30s again. The v0.19 bare manifest (native
+    // sliding window, no startTime) is now rejected by the CDN with 403, while
+    // the same token with &startTime= returns 200 (verified 2026-10-22: bare
+    // 403 vs startTime 200 on identical token). Watchdog keeps refreshing the
+    // token so the fixed window never goes stale.
     function smgBuildLiveUrl(t) {
         if (!t) return null;
         return "https://volc-stream.kksmg.com/live/" + t.stream +
             "/index.m3u8?token=" + t.token +
             "&volcSecret=" + t.volcSecret +
-            "&volcTime=" + t.volcTime;
+            "&volcTime=" + t.volcTime +
+            "&startTime=" + (Math.floor(Date.now() / 1000) - 30);
     }
 
     // v0.19: live watchdog — refresh token + switchURL before expiry, and
@@ -872,13 +880,12 @@
                 if (pObj && pObj.start_time) {
                     var self = this;
                     var args = arguments;
-                    // v0.19: live uses the BARE manifest (native sliding window).
-                    // The old startTime=now-30s trick pins playback to a fixed
-                    // window whose token expires mid-stream (server now issues
-                    // ~6min TTL) → 403 → spinner. Bare URL + watchdog refresh
-                    // keeps live running indefinitely.
+                    // v0.25: live uses startTime=now-30s (see smgBuildLiveUrl).
+                    // The v0.19 bare manifest is now rejected by the CDN (403).
+                    // Token expiry mid-stream is handled by the watchdog, which
+                    // re-issues a fresh startTime window on every refresh.
                     var isLiveEdge = pObj.play !== 0;
-                    var wantStart = isLiveEdge ? 0 : pObj.start_time;
+                    var wantStart = isLiveEdge ? (Math.floor(Date.now() / 1000) - 30) : pObj.start_time;
                     smgEnsureToken(vue, function(t) {
                         if (!t) {
                             console.error("[SMGTV] [Replay] no token, falling back to orig initPlayer");
@@ -895,9 +902,9 @@
                             volume = volume ? Number(volume) : 0.5;
 
                             // Track program start time for dynamic startTime calculation.
-                            // Live (play=1): bare manifest is already a sliding window —
-                            // NO virtual-pos rewriting, watchdog handles token refresh.
-                            var programStartTime = isLiveEdge ? Math.floor(Date.now() / 1000) : pObj.start_time;
+                            // Live (play=1): startTime=now-30s edge window — NO
+                            // virtual-pos rewriting, watchdog handles token refresh.
+                            var programStartTime = isLiveEdge ? (Math.floor(Date.now() / 1000) - 30) : pObj.start_time;
                             var programEndTime = pObj.end_time || (programStartTime + 7200);
 
                             vue.player = new vue.$xgplayer({
