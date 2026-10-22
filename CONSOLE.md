@@ -22,7 +22,7 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.28)
+// SMGTV 直播 + 回放 — Console 版 (v0.31)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -208,6 +208,7 @@
         _wdTmr=setInterval(function(){
             try{
                 var pl=v.player;if(!pl)return;
+                slideWin(pl); // v0.31: 每 tick 前移窗口，否则 30 秒卡死
                 var needRef=tokLeft(_tok)<REFRESH_MARGIN;
                 if(_m403>=M403_LIMIT){
                     console.warn('[SMGTV] [Live] manifest 403 x'+_m403+'，强制刷新 token（token 剩余 '+Math.max(0,Math.round(tokLeft(_tok)/1000))+'s，多半是 IP 漂移）');
@@ -233,20 +234,41 @@
             }catch(e){}
         },30000);
         console.log('[SMGTV] [Live] 看门狗已启动')}
-    // v0.21: 直播 manifest 403 计数器（只读观察，不改 URL）
+    // v0.21: 直播 manifest 403 计数器。v0.31: 改常驻——switchURL 会重建整个 HLS 实例，
+    // 一次性 hook 会丢。每 2 秒检查当前 loader，没挂就挂上。
     function hookLive403(pl){
-        var n=0;var t=setInterval(function(){
-            n++;var hls=pl.plugins&&pl.plugins.hls&&pl.plugins.hls.hls;
-            if(!hls||!hls._manifestLoader){if(n>20)clearInterval(t);return}
-            clearInterval(t);var ml=hls._manifestLoader;
-            if(ml._smg403Hooked)return;ml._smg403Hooked=true;
-            var ol=ml.load.bind(ml);
-            ml.load=function(url){
-                var p;try{p=ol.apply(this,arguments)}catch(e){throw e}
-                if(p&&typeof p.catch==='function')p.catch(function(err){
-                    if(is403(err)){note403();console.warn('[SMGTV] [Live] manifest 403 ('+_m403+'/'+M403_LIMIT+')')}});
-                return p};
-            console.log('[SMGTV] [Live] manifest 403 计数器已挂载')},500)}
+        function doHook(){
+            try{
+                var hls=pl.plugins&&pl.plugins.hls&&pl.plugins.hls.hls;
+                if(!hls||!hls._manifestLoader)return false;
+                var ml=hls._manifestLoader;
+                if(ml._smg403Hooked)return true;ml._smg403Hooked=true;
+                var ol=ml.load.bind(ml);
+                ml.load=function(url){
+                    var p;try{p=ol.apply(this,arguments)}catch(e){throw e}
+                    if(p&&typeof p.catch==='function')p.catch(function(err){
+                        if(is403(err)){note403();console.warn('[SMGTV] [Live] manifest 403 ('+_m403+'/'+M403_LIMIT+')')}});
+                    return p};
+                console.log('[SMGTV] [Live] manifest 403 计数器已挂载');
+                return true;
+            }catch(e){return false}}
+        doHook();
+        setInterval(function(){try{if(v.player)doHook()}catch(e){}},2000)}
+    // v0.31: 每 30 秒把 HLS 内部存的 manifest URL 前移到 startTime=now-30。
+    // CDN 的 VERSION:6 回放形态只给固定 30 秒，不前移就卡死（[Mon] 实证 dCt=0）。
+    function slideWin(pl){
+        try{
+            if(!pl)return false;
+            var hls=pl.plugins&&pl.plugins.hls&&pl.plugins.hls.hls;
+            if(!hls)return false;
+            var fresh=Math.floor(Date.now()/1000)-30,chg=false;
+            function rw(o,k){try{if(o&&typeof o[k]==='string'&&o[k].indexOf('startTime=')!==-1){var n=o[k].replace(/startTime=\d+/,'startTime='+fresh);if(n!==o[k]){o[k]=n;chg=true}}}catch(e){}}
+            rw(hls.config,'url');
+            if(hls._playlist&&hls._playlist.currentStream)rw(hls._playlist.currentStream,'url');
+            rw(pl.config,'url');
+            if(chg)console.log('[SMGTV] [Live] window slid → ts='+fresh);
+            return chg;
+        }catch(e){return false}}
     // v0.22: 回看看门狗 — 回看节目通常 40-90 分钟，但 token volcTime 仅 10 分钟，
     // 不刷新会在中途 403 → 黑屏。这里刷新 token 并在当前节目位置重新切源。
     function startReplayWd(getPos){

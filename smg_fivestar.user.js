@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.28
+// @version          0.31
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.28 ==========");
+    console.log("[SMGTV] ========== v0.31 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -680,6 +680,12 @@
                     needRefresh = true;
                     _smgManifest403 = 0;
                 }
+                // v0.31: slide the live window EVERY tick, not only on token
+                // refresh. The CDN's VERSION:6 manifest only covers ~30s per
+                // startTime; without sliding, playback stalls at ~30s even
+                // with a perfectly valid token (proven 2026-10-23: ct froze at
+                // 29.9, buf full, no error, no 403).
+                smgSlideLiveWindow(player);
                 if (needRefresh) {
                     console.log("[SMGTV] [Live] token expiring in " + Math.max(0, Math.round(left / 1000)) +
                         "s, refreshing...");
@@ -710,6 +716,8 @@
                 // timestamps trip the remuxer), NOT a token problem. Refreshing
                 // the token never fixes it and just burns the token. Rebuild the
                 // player instead so transmux restarts past the bad packet.
+                // v0.31: clear _smgLastBuiltKey so the rebuild is not skipped
+                // by the already-built guard.
                 var vd = player.video;
                 if (vd && vd.error && vd.error.code === 4 && failures < 2) {
                     failures++;
@@ -721,6 +729,7 @@
                         }
                     } catch (e) {}
                     _smgInitInFlight = null;
+                    _smgLastBuiltKey = null;
                     try { vue.initPlayer(); } catch (e) {
                         console.error("[SMGTV] [Live] rebuild failed:", e && e.message);
                     }
@@ -741,6 +750,10 @@
         if (_smgMonitorTimer) {
             clearInterval(_smgMonitorTimer);
             _smgMonitorTimer = null;
+        }
+        if (_smgHookTimer) {
+            clearInterval(_smgHookTimer);
+            _smgHookTimer = null;
         }
     }
     // v0.28: per-second playback monitor. Logs one line per second while a
@@ -804,6 +817,7 @@
                 }
                 // v0.27: same as live — error 4 is decode/remux, not token.
                 // Rebuild the player instead of burning the token.
+                // v0.31: clear _smgLastBuiltKey so the rebuild is not skipped.
                 var vd = player.video;
                 if (vd && vd.error && vd.error.code === 4) {
                     if (err4fails < 2) {
@@ -816,6 +830,7 @@
                             }
                         } catch (e) {}
                         _smgInitInFlight = null;
+                        _smgLastBuiltKey = null;
                         try { vue.initPlayer(); } catch (e) {
                             console.error("[SMGTV] [Replay] rebuild failed:", e && e.message);
                         }
@@ -868,20 +883,22 @@
     // v0.21: live manifest 403 counter. Hooks HLS manifestLoader.load and
     // counts failures whose status is 403 — the watchdog then forces a token
     // refresh even when the token clock still looks healthy (IP drift case).
-    // Read-only: never rewrites the URL, only observes.
-    function smgHookLiveManifest403(player) {
-        var attempts = 0;
-        var hookTimer = setInterval(function() {
-            attempts++;
-            var hlsPlugin = player.plugins && player.plugins.hls;
-            var hls = hlsPlugin && hlsPlugin.hls;
-            if (!hls || !hls._manifestLoader) {
-                if (attempts > 20) { clearInterval(hookTimer); }
-                return;
-            }
-            clearInterval(hookTimer);
-            var manifestLoader = hls._manifestLoader;
-            if (manifestLoader._smg403Hooked) return;
+    // v0.29: ALSO rewrites startTime on every poll. The CDN's VERSION:6 shift
+    // manifest only returns ~30s per startTime; without rewriting, HLS keeps
+    // polling the same fixed window and stalls at ~30s (ct freezes, buf drains,
+    // no error — exactly what [Mon] showed: dCt=0, buf 30→0, err=-).
+    // v0.31: rewrite HLS's STORED manifest URL, not just the load() argument.
+    // Proven 2026-10-23: wrapping load() is not enough — HLS keeps its manifest
+    // URL cached in hls.config.url + _playlist.currentStream.url, and polling
+    // reuses the cached (stale) URL. So every 30s (with the watchdog tick) we
+    // rewrite the stored URLs to startTime=now-30. Next poll then fetches a
+    // fresh window. load() wrapper is kept for 403 counting only.
+    var _smgHookTimer = null;
+    // Install the 403-counter on a GIVEN loader. Called from hookManifestLoader
+    // right after the loader is known to exist — no racing with HLS init.
+    function smgInstallLiveLoaderHook(manifestLoader) {
+        try {
+            if (!manifestLoader || manifestLoader._smg403Hooked) return true;
             manifestLoader._smg403Hooked = true;
             var origLoad = manifestLoader.load.bind(manifestLoader);
             manifestLoader.load = function(url) {
@@ -902,7 +919,82 @@
                 return p;
             };
             console.log("[SMGTV] [Live] manifest 403 counter hooked");
-        }, 500);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+    function smgSlideLiveWindow(player) {
+        try {
+            if (!player) return false;
+            var hlsPlugin = player.plugins && player.plugins.hls;
+            var hls = hlsPlugin && hlsPlugin.hls;
+            if (!hls) return false;
+            var fresh = Math.floor(Date.now() / 1000) - 30;
+            var changed = false;
+            // 1. hls.config.url — HLS keeps the manifest URL here.
+            try {
+                if (hls.config && typeof hls.config.url === "string" &&
+                    hls.config.url.indexOf("startTime=") !== -1) {
+                    var nu = hls.config.url.replace(/startTime=\d+/, "startTime=" + fresh);
+                    if (nu !== hls.config.url) { hls.config.url = nu; changed = true; }
+                }
+            } catch (e) {}
+            // 2. _playlist.currentStream.url — the parsed playlist's source URL.
+            try {
+                var pl = hls._playlist;
+                if (pl && pl.currentStream && typeof pl.currentStream.url === "string" &&
+                    pl.currentStream.url.indexOf("startTime=") !== -1) {
+                    var nu2 = pl.currentStream.url.replace(/startTime=\d+/, "startTime=" + fresh);
+                    if (nu2 !== pl.currentStream.url) { pl.currentStream.url = nu2; changed = true; }
+                }
+            } catch (e) {}
+            // 3. player.config.url — xgplayer's own copy (used by switchURL-less polls).
+            try {
+                if (player.config && typeof player.config.url === "string" &&
+                    player.config.url.indexOf("startTime=") !== -1) {
+                    var nu3 = player.config.url.replace(/startTime=\d+/, "startTime=" + fresh);
+                    if (nu3 !== player.config.url) { player.config.url = nu3; changed = true; }
+                }
+            } catch (e) {}
+            if (changed) console.log("[SMGTV] [Live] window slid → ts=" + fresh);
+            return changed;
+        } catch (e) {
+            return false;
+        }
+    }
+    function smgHookLiveManifest403(player) {
+        function doHook() {
+            try {
+                if (!player || !vue_playerAlive(player)) return false;
+                var hlsPlugin = player.plugins && player.plugins.hls;
+                var hls = hlsPlugin && hlsPlugin.hls;
+                if (!hls || !hls._manifestLoader) return false;
+                return smgInstallLiveLoaderHook(hls._manifestLoader);
+            } catch (e) {
+                return false;
+            }
+        }
+        // Hook now, and keep re-hooking: switchURL() creates a brand-new HLS
+        // instance whose loader is unhooked. Check every 2s. The window slide
+        // itself happens in the watchdog tick (smgSlideLiveWindow).
+        doHook();
+        if (_smgHookTimer) clearInterval(_smgHookTimer);
+        _smgHookTimer = setInterval(function() {
+            try {
+                var v = findVue();
+                if (!v || !v.player) return;
+                doHook.call(null);
+            } catch (e) {}
+        }, 2000);
+    }
+    function vue_playerAlive(player) {
+        try {
+            var v = findVue();
+            return !!(v && v.player && v.player === player);
+        } catch (e) {
+            return true;
+        }
     }
 
     // ===== 4c. Replay: build volc-stream shift URL for past programs =====
@@ -942,6 +1034,7 @@
     // first token bootstrap is still async. Without this, every callback does
     // destroyPlayer + new player and they tear each other down = endless spinner.
     var _smgInitInFlight = null;
+    var _smgLastBuiltKey = null;
     function patchInitPlayer(vue) {
         if (_initPlayerPatched) return;
         if (!vue || typeof vue.initPlayer !== "function") return;
@@ -951,9 +1044,18 @@
             try {
                 var pObj = vue.programObj;
                 // Same program already building/built? skip the duplicate call.
+                // v0.31-fix: the guard must ALSO cover the already-built case.
+                // The error-4 rebuild path calls initPlayer again for the same
+                // program AFTER a player exists; without this check each rebuild
+                // re-enters the token bootstrap and stacks another player.
                 var progKey = pObj && (pObj.id + ":" + pObj.start_time);
                 if (_smgInitInFlight && _smgInitInFlight.key === progKey) {
                     console.log("[SMGTV] [Replay] initPlayer already in flight for", progKey, "— skipping duplicate");
+                    return;
+                }
+                if (vue.player && vue.player.config && vue.player.config.url &&
+                    _smgLastBuiltKey === progKey) {
+                    console.log("[SMGTV] [Replay] player already built for", progKey, "— skipping duplicate");
                     return;
                 }
                 _smgInitInFlight = { key: progKey };
@@ -1018,6 +1120,13 @@
                             vue.player.muted = vue.isMuted;
 
                             // --- Hook into HLS.js manifest loader for dynamic startTime ---
+                            // v0.31: hook BOTH the replay virtual-pos rewriter AND
+                            // the live 403-counter/slide hook here, right after the
+                            // player is built. The old code called smgHookLiveManifest403
+                            // AFTER this block, but hookManifestLoader's 200ms timer
+                            // hadn't installed anything yet — and more importantly the
+                            // live hook lived in a separate timer that raced with HLS
+                            // init. Doing it here guarantees the loader exists.
                             function hookManifestLoader(player) {
                                 // Wait for HLS.js plugin to initialize (may need a tick)
                                 var attempts = 0;
@@ -1032,6 +1141,25 @@
                                     clearInterval(hookTimer);
 
                                     var manifestLoader = hls._manifestLoader;
+                                    // Live: install 403-counter on this loader.
+                                    // (Replay installs the virtual-pos rewriter
+                                    // below; live must NOT be rewritten here —
+                                    // live sliding is done by smgSlideLiveWindow
+                                    // rewriting the stored HLS URLs.)
+                                    // v0.31-fix: the loader object can be REPLACED
+                                    // (not just re-hooked) by switchURL — check the
+                                    // flag on the HLS instance instead of trusting
+                                    // the closure. If already hooked, skip.
+                                    if (isLiveEdge) {
+                                        if (hls._smgLiveHooked) {
+                                            console.log("[SMGTV] [Live] loader already hooked, skipping");
+                                            return;
+                                        }
+                                        hls._smgLiveHooked = true;
+                                        smgInstallLiveLoaderHook(manifestLoader);
+                                        console.log("[SMGTV] [Live] loader hook installed (no URL rewrite here)");
+                                        return;
+                                    }
                                     var origMlLoad = manifestLoader.load.bind(manifestLoader);
 
                                     // --- Seek + position tracking ---
@@ -1259,6 +1387,30 @@
                                 });
                                 smgHookLiveManifest403(vue.player);
                             }
+                            // v0.31-fix: re-hook after EVERY switchURL. switchURL
+                            // rebuilds the whole HLS instance, so the loader hook
+                            // installed above is silently lost — polling then uses
+                            // the stale fixed startTime and stalls at ~30s.
+                            // Wrap once per player (guard on the player object).
+                            if (!vue.player._smgSwitchWrapped) {
+                                vue.player._smgSwitchWrapped = true;
+                                (function(pl) {
+                                    var origSwitch = pl.switchURL.bind(pl);
+                                    pl.switchURL = function() {
+                                        var r = origSwitch.apply(this, arguments);
+                                        var selfP = pl;
+                                        setTimeout(function() {
+                                            try {
+                                                var v = findVue();
+                                                if (v && v.player === selfP) {
+                                                    smgHookLiveManifest403(selfP);
+                                                }
+                                            } catch (e) {}
+                                        }, 1500);
+                                        return r;
+                                    };
+                                })(vue.player);
+                            }
 
                             // Event handlers
                             vue.player.on("canplay", function() {
@@ -1283,6 +1435,7 @@
                                 "url:", shiftUrl.substring(0, 80));
                             smgStartMonitor(vue, vue.player, isLiveEdge ? "live" : "replay");
                             _smgInitInFlight = null;
+                            _smgLastBuiltKey = progKey;
                             return;
                         }
                         console.warn("[SMGTV] [Replay] shift URL build failed, falling back to orig initPlayer");
