@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.26
+// @version          0.27
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.26 ==========");
+    console.log("[SMGTV] ========== v0.27 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -706,22 +706,24 @@
                     });
                     return;
                 }
-                // Stalled with error? try one seamless recovery.
+                // v0.27: media error 4 is a decode/remux failure (wxty TS
+                // timestamps trip the remuxer), NOT a token problem. Refreshing
+                // the token never fixes it and just burns the token. Rebuild the
+                // player instead so transmux restarts past the bad packet.
                 var vd = player.video;
-                if (vd && vd.error && vd.error.code === 4 && failures < 3) {
+                if (vd && vd.error && vd.error.code === 4 && failures < 2) {
                     failures++;
-                    console.warn("[SMGTV] [Live] media error 4, recovery attempt " + failures);
-                    _smgTokenCache = null;
-                    smgEnsureToken(vue, function(t) {
-                        if (!t || !vue.player || vue.player !== player) return;
-                        var url = getUrl(t);
-                        if (!url || typeof player.switchURL !== "function") return;
-                        try {
-                            Promise.resolve(player.switchURL(url, { seamless: false, currentTime: 0 }))
-                                .then(function() { if (player.paused) { try { player.play(); } catch (e) {} } })
-                                .catch(function() {});
-                        } catch (e) {}
-                    });
+                    console.warn("[SMGTV] [Live] media error 4, rebuilding player (attempt " + failures + ", token kept)");
+                    try {
+                        if (vue.player === player) {
+                            vue.destroyPlayer();
+                            vue.player = null;
+                        }
+                    } catch (e) {}
+                    _smgInitInFlight = null;
+                    try { vue.initPlayer(); } catch (e) {
+                        console.error("[SMGTV] [Live] rebuild failed:", e && e.message);
+                    }
                 } else if (vd && !vd.error) {
                     failures = 0;
                 }
@@ -745,11 +747,34 @@
     function smgStartReplayWatchdog(vue, player, getPos) {
         smgStopLiveWatchdog();
         _smgManifest403 = 0;
+        var err4fails = 0;
         _smgWatchdogTimer = setInterval(function() {
             try {
                 if (!vue.player || vue.player !== player) {
                     smgStopLiveWatchdog();
                     return;
+                }
+                // v0.27: same as live — error 4 is decode/remux, not token.
+                // Rebuild the player instead of burning the token.
+                var vd = player.video;
+                if (vd && vd.error && vd.error.code === 4) {
+                    if (err4fails < 2) {
+                        err4fails++;
+                        console.warn("[SMGTV] [Replay] media error 4, rebuilding player (attempt " + err4fails + ", token kept)");
+                        try {
+                            if (vue.player === player) {
+                                vue.destroyPlayer();
+                                vue.player = null;
+                            }
+                        } catch (e) {}
+                        _smgInitInFlight = null;
+                        try { vue.initPlayer(); } catch (e) {
+                            console.error("[SMGTV] [Replay] rebuild failed:", e && e.message);
+                        }
+                    }
+                    return;
+                } else if (vd && !vd.error) {
+                    err4fails = 0;
                 }
                 var left = smgTokenMsLeft(_smgTokenCache);
                 var needRefresh = left < SMG_TOKEN_REFRESH_MARGIN;

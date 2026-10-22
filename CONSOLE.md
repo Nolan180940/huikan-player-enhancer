@@ -22,7 +22,7 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.26)
+// SMGTV 直播 + 回放 — Console 版 (v0.27)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -207,14 +207,13 @@
                             fails=0;_m403=0;if(pl.paused)try{pl.play()}catch(e){}
                             console.log('[SMGTV] [Live] token 已刷新')}).catch(function(e){console.error('[SMGTV] [Live] 刷新失败:',e&&e.message)})});
                     return}
+                // v0.27: error 4 是解码/remux 失败，不是 token 问题，刷 token 修不好还浪费 token。
+                // 改为重建播放器让 transmux 重来。
                 var vd=pl.video;
-                if(vd&&vd.error&&vd.error.code===4&&fails<3){
-                    fails++;console.warn('[SMGTV] [Live] 媒体错误，恢复中 ('+fails+'/3)');
-                    _tok=null;
-                    ensureTok(function(t){
-                        if(!t||!v.player||v.player!==pl)return;
-                        var url=makeLive();if(!url||typeof pl.switchURL!=='function')return;
-                        try{Promise.resolve(pl.switchURL(url,{seamless:false,currentTime:0})).then(function(){if(pl.paused)try{pl.play()}catch(e){}}).catch(function(){})}catch(e){}})}
+                if(vd&&vd.error&&vd.error.code===4&&fails<2){
+                    fails++;console.warn('[SMGTV] [Live] 媒体错误 4，重建播放器 ('+fails+'/2，token 保留)');
+                    try{if(v.player===pl){v.destroyPlayer();v.player=null}}catch(e){}
+                    try{v.initPlayer()}catch(e){console.error('[SMGTV] [Live] 重建失败:',e&&e.message)}}
                 else if(vd&&!vd.error){fails=0}
             }catch(e){}
         },30000);
@@ -236,10 +235,18 @@
     // v0.22: 回看看门狗 — 回看节目通常 40-90 分钟，但 token volcTime 仅 10 分钟，
     // 不刷新会在中途 403 → 黑屏。这里刷新 token 并在当前节目位置重新切源。
     function startReplayWd(getPos){
-        stopWd();_m403=0;
+        stopWd();_m403=0;var e4fails=0;
         _wdTmr=setInterval(function(){
             try{
                 var pl=v.player;if(!pl)return;
+                // v0.27: error 4 是解码问题，重建播放器，不刷 token。
+                var vd0=pl.video;
+                if(vd0&&vd0.error&&vd0.error.code===4){
+                    if(e4fails<2){e4fails++;console.warn('[SMGTV] [回看] 媒体错误 4，重建播放器 ('+e4fails+'/2)');
+                        try{if(v.player===pl){v.destroyPlayer();v.player=null}}catch(e){}
+                        try{v.initPlayer()}catch(e){}}
+                    return}
+                else if(vd0&&!vd0.error){e4fails=0}
                 var left=tokLeft(_tok);
                 var needRef=left<REFRESH_MARGIN;
                 if(_m403>=M403_LIMIT){console.warn('[SMGTV] [回看] manifest 403 x'+_m403+'，强制刷新 token');needRef=true;_m403=0}

@@ -24,7 +24,9 @@ Improves the viewing experience on [Kankanews web](https://live.kankanews.com/hu
 - ✅ Auto re-adapt on SPA route changes
 - ✅ Safari / Stay compatible
 
-> Current version v0.26, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> Current version v0.27, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.27: fixed mid-playback spinner (error 4). wxty segment timestamps trip the transmuxer remux causing decode failure; the old watchdog mistook it for a token problem and burned 3 refreshes then gave up. Now error 4 no longer refreshes the token — the player is rebuilt instead (max 2 attempts).
 >
 > v0.26: fixed "picture but endless spinner". Switching programs fires 2–3 tv/* requests, each calling `initPlayer` while token bootstrap is still async — the old version built 3 players that tore each other down. Now in-flight idempotent: one build per program, duplicates skipped.
 >
@@ -67,7 +69,7 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **A. Live + Catch-up** (Recommended) | Auto-play live on open (auto credential refresh) + click historical programs for catch-up + progress bar seeking | [`CONSOLE.md` Mode A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. Live only** | Backup lite version (page structure changed; only works for some channels; kept as backup) | [`CONSOLE.md` Mode B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> Current version v0.26. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
+> Current version v0.27. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
 
 ---
 
@@ -82,7 +84,8 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **`initPlayer()` error** | Console shows "Cannot read property of undefined" | Wait for the page to fully load before running. Console mode: look for the `[SMGTV] Vue found` log; Tampermonkey mode retries automatically |
 | **Overlay mask still showing** | `.image-mask` not hidden | The site may have renamed the class. DevTools → Elements → search the overlay element, add the new class to the CSS |
 | **Stay injection not working** | No `[SMGTV]` logs | Stay script settings → injection mode → change to **Page** (not Auto / Content) |
-| **Picture but endless spinner** | Picture shows but never plays smoothly, keeps loading | Fixed in v0.26. Only one player is built per program switch |
+| **Picture but endless spinner** | Picture shows but never plays smoothly, keeps loading | Fixed in v0.26 (single build) + v0.27 (error 4 rebuild instead of token refresh) |
+| **Spins after playing a while** | Starts fine then stalls | Fixed in v0.27. Error 4 (decode failure) rebuilds the player instead of refreshing the token |
 | **Catch-up click does nothing** | Clicking a past program has no effect | Fixed in v0.23. Playable fields are re-applied after each list refresh |
 | **Catch-up black screen mid-playback** | Stalls halfway (~9 min) with "network error, try refreshing" | Fixed in v0.22 (v0.24 lowered the 403 threshold for faster recovery). Catch-up refreshes the credential and resumes at the same position |
 | **Stream URL resolves empty** | Address field decrypts to empty string | Handled since v0.13+ for catch-up — credentials are obtained from catch-up addresses instead |
