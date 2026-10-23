@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.32
+// @version          0.33
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.32 ==========");
+    console.log("[SMGTV] ========== v0.33 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -606,12 +606,37 @@
             "&startTime=" + startTime;
     }
 
-    // v0.25: live uses startTime=now-30s again. The v0.19 bare manifest (native
-    // sliding window, no startTime) is now rejected by the CDN with 403, while
-    // the same token with &startTime= returns 200 (verified 2026-10-22: bare
-    // 403 vs startTime 200 on identical token). Watchdog keeps refreshing the
-    // token so the fixed window never goes stale.
+    // ===== v0.33 ROOT CAUSE FIX: live must use the BARE URL, not startTime =====
+    // Playwright 2026-10-23, same donor token, both fetched from the page:
+    //   bare                      → 200, #EXT-X-VERSION:3, 5 segments,
+    //                               MEDIA-SEQUENCE 1791969262 advancing every 10s
+    //   ...&startTime=now-30      → 200, #EXT-X-VERSION:6, 3 segments,
+    //                               MEDIA-SEQUENCE 1792109490 FROZEN per startTime
+    // The CDN serves two different playlist modes:
+    //   • no startTime  → real LIVE playlist, server-side sliding window (V3)
+    //   • startTime=…   → time-SHIFT/DVR playlist, fixed ~30s per request (V6)
+    // v0.25 moved live to startTime because bare returned 403 on that day's token,
+    // but a live player then only ever sees a 30s frozen window — it plays 30s
+    // and stops, which is exactly the stall users report ([Mon] dT=0, rs=2,
+    // full buffer, no error, no 403). The page's own player has always used the
+    // bare URL and keeps playing — that is the proof this is the right mode.
+    // (The V6 poll also freezes its URL inside hls._pollM3U8's closure, so the
+    // old "slide the stored URL" trick could never work — see the loader hook.)
     function smgBuildLiveUrl(t) {
+        if (!t) return null;
+        // Fallback (see _smgLiveShiftMode): if the bare playlist ever gets
+        // rejected with 403 again, fall back to the time-shift form. The loader
+        // hook rewrites its startTime on every poll, so that mode still advances.
+        if (_smgLiveShiftMode) return smgBuildLiveShiftUrl(t);
+        return "https://volc-stream.kksmg.com/live/" + t.stream +
+            "/index.m3u8?token=" + t.token +
+            "&volcSecret=" + t.volcSecret +
+            "&volcTime=" + t.volcTime;
+    }
+
+    // Time-shift variant (fixed ~30s window per startTime, #EXT-X-VERSION:6).
+    // Kept ONLY as the 403 fallback for live; replay always uses this form.
+    function smgBuildLiveShiftUrl(t) {
         if (!t) return null;
         return "https://volc-stream.kksmg.com/live/" + t.stream +
             "/index.m3u8?token=" + t.token +
@@ -621,7 +646,6 @@
     }
 
     // v0.19: live watchdog — refresh token + switchURL before expiry, and
-    // recover from 403/fatal HLS errors by rebuilding the source.
     // v0.21: added manifest-403 counting. The old watchdog only watched the
     // token clock and video.error — but a fresh token can ALSO 403 (IP drift),
     // in which case HLS retries the same dead URL forever while video.error
@@ -633,6 +657,9 @@
     // and the player gives up after a few loads — so a threshold of 3 is never
     // reached. A manifest 403 means the URL was rejected, retrying is pointless:
     // refresh on the FIRST one.
+    // v0.33: live prefers the bare (natively sliding) playlist; this flag flips
+    // to the time-shift form if the CDN rejects the bare one with 403.
+    var _smgLiveShiftMode = false;
     var SMG_MANIFEST_403_LIMIT = 1;
     var _smgManifest403Timer = null;
     // v0.22: xgplayer wraps the HLS error. The real HTTP status lives at
@@ -690,8 +717,16 @@
                     }
                     if (_smgStallSecs >= 30 && _vd && !_vd.error) {
                         console.warn("[SMGTV] [Live] STALL detected (ct frozen at " +
-                            _ct.toFixed(1) + "s) — forcing window refresh via switchURL");
+                            _ct.toFixed(1) + "s)");
                         _smgStallSecs = 0;
+                        // v0.33: cheapest recovery first — if the playlist poll
+                        // loop died, re-arm it (keeps buffer + position). Only
+                        // fall back to a full switchURL if the loop was alive.
+                        if (smgRearmLivePoll(player)) {
+                            console.log("[SMGTV] [Live] stall recovery: poll re-armed (no rebuild)");
+                            return;
+                        }
+                        console.warn("[SMGTV] [Live] poll alive but window stale — switchURL");
                         smgEnsureToken(vue, function(t) {
                             if (!t || !vue.player || vue.player !== player) return;
                             var url = getUrl(t);
@@ -717,6 +752,13 @@
                     console.warn("[SMGTV] [Live] manifest 403 x" + _smgManifest403 +
                         ", forcing token refresh (token still has " +
                         Math.max(0, Math.round(left / 1000)) + "s left — likely IP drift)");
+                    // v0.33: a 403 on the BARE playlist means this token/route only
+                    // accepts the time-shift form — flip modes permanently and
+                    // rebuild with a startTime URL (loader rewrite keeps it moving).
+                    if (!_smgLiveShiftMode) {
+                        _smgLiveShiftMode = true;
+                        console.warn("[SMGTV] [Live] bare playlist rejected → switching live to time-shift mode");
+                    }
                     needRefresh = true;
                     _smgManifest403 = 0;
                 }
@@ -934,17 +976,64 @@
     // rewrite the stored URLs to startTime=now-30. Next poll then fetches a
     // fresh window. load() wrapper is kept for 403 counting only.
     var _smgHookTimer = null;
-    // Install the 403-counter on a GIVEN loader. Called from hookManifestLoader
-    // right after the loader is known to exist — no racing with HLS init.
+    // ===== v0.33 ROOT CAUSE FIX: HLS freezes the live poll URL =====
+    // Playwright 2026-10-23 (instrumented the live HLS instance, build 3.0.20):
+    //
+    //   // hls._refreshM3U8()
+    //   var r = this._playlist.currentStream;
+    //   var o = r.url;                        // <-- captured ONCE as a string
+    //   this._manifestLoader.load(o, ...).then(function () {
+    //       if (hls.isLive) hls._pollM3U8(o, l, c);   // <-- SAME string forever
+    //   });
+    //
+    //   // hls._pollM3U8(url, ...) -> _manifestLoader.poll(url, ..., 10s)
+    //   poll(url, a, b, onOk, onErr, ms) {
+    //       var f = function () { load(url, a, b).then(function (v) {
+    //           if (!v[0]) return;            // <-- also: loop DIES, no reschedule
+    //           onOk(...); this._timer = setTimeout(f, ms);
+    //       }); };
+    //       this._timer = setTimeout(f, ms);
+    //   }
+    //
+    // The CDN returns a FIXED ~30s window per startTime
+    // (#EXT-X-VERSION:6, 3 x 10s segments, MEDIA-SEQUENCE never advances for a
+    // given startTime). Because that URL string is frozen inside the poll
+    // closure, every poll re-fetches the SAME 3 segments: once they are
+    // consumed (~30s) nothing new is appended and playback freezes at 29.9-32.0s
+    // with readyState 2, full buffer, NO error and NO 403 — exactly the
+    // [Mon] signature (dCt=0 rs=2 err=- m403=0) users report.
+    //
+    // Measured proof: 3 polls in 40s all used startTime=1792723656, and
+    // hls.config.url / player.config.url / currentStream.url were rewritten by
+    // the v0.29-v0.31 slide — yet the poll still asked for the OLD startTime.
+    // Rewriting the stored URLs is therefore useless; the ONLY code that still
+    // runs on every poll cycle is the loader itself, so startTime must be
+    // rewritten HERE, per load() call, and monotonically.
+    var _smgLastLiveStart = 0;
+    // Install the startTime rewriter + 403 counter on a GIVEN loader. Called
+    // from hookManifestLoader right after the loader is known to exist — no
+    // racing with HLS init.
     function smgInstallLiveLoaderHook(manifestLoader) {
         try {
             if (!manifestLoader || manifestLoader._smg403Hooked) return true;
             manifestLoader._smg403Hooked = true;
             var origLoad = manifestLoader.load.bind(manifestLoader);
             manifestLoader.load = function(url) {
+                var callArgs = [].slice.call(arguments);
+                // v0.33: every poll tick must advance the window. Monotonic so
+                // MEDIA-SEQUENCE always moves forward (never re-serve an old
+                // window); now-30 keeps us at the live edge of a 30s manifest.
+                try {
+                    if (typeof callArgs[0] === "string" && callArgs[0].indexOf("startTime=") !== -1) {
+                        var fresh = Math.floor(Date.now() / 1000) - 30;
+                        if (fresh <= _smgLastLiveStart) fresh = _smgLastLiveStart + 1;
+                        _smgLastLiveStart = fresh;
+                        callArgs[0] = callArgs[0].replace(/startTime=\d+/, "startTime=" + fresh);
+                    }
+                } catch (e) {}
                 var p;
                 try {
-                    p = origLoad.apply(this, arguments);
+                    p = origLoad.apply(this, callArgs);
                 } catch (e) {
                     throw e;
                 }
@@ -958,7 +1047,29 @@
                 }
                 return p;
             };
-            console.log("[SMGTV] [Live] manifest 403 counter hooked");
+            console.log("[SMGTV] [Live] loader hooked (startTime rewrite + 403 counter)");
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+    // v0.33: _manifestLoader.poll() bails out permanently when a load resolves
+    // with an empty playlist (`if (!v[0]) return;` — no reschedule). A transient
+    // hiccup can therefore kill the live reload loop forever. Detect the dead
+    // timer and re-arm it with a fresh URL instead of rebuilding the player.
+    function smgRearmLivePoll(player) {
+        try {
+            var hls = player && player.plugins && player.plugins.hls && player.plugins.hls.hls;
+            if (!hls || !hls._playlist) return false;
+            var ml = hls._manifestLoader;
+            if (ml && ml._timer) return false;          // poll loop still alive
+            if (typeof hls._pollM3U8 !== "function") return false;
+            var cs = hls._playlist.currentStream;
+            var url = (cs && cs.url) || (hls.config && hls.config.url) ||
+                (player.config && player.config.url);
+            if (!url) return false;
+            console.log("[SMGTV] [Live] poll timer dead — re-arming playlist poll");
+            hls._pollM3U8(url, null, null);
             return true;
         } catch (e) {
             return false;

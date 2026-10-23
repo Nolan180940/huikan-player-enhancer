@@ -22,7 +22,7 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.32)
+// SMGTV 直播 + 回放 — Console 版 (v0.33)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -157,7 +157,11 @@
                 console.log('[SMGTV] [Token] 就绪, donor='+did+', stream='+t.stream);
                 done(t)}).catch(function(e){console.warn('[SMGTV] [Token] donor 出错，换下一个:',e&&e.message);next()})})()}
 
-    // ===== 3. 构建 URL（v0.25: 直播也带 startTime=now-30，裸 manifest 会被 CDN 403） =====
+    // ===== 3. 构建 URL =====
+    // v0.33: 直播用裸 URL（服务端原生滑动窗口 #EXT-X-VERSION:3，5 段，seq 实时推进）。
+    // 带 startTime 会变成 #EXT-X-VERSION:6 时移形态，每次只给固定 30 秒——播 30 秒就停，
+    // 就是用户看到的“转圈/卡住”。实测同一 token：裸 URL seq 每 10 秒 +1；startTime 永远不变。
+    var _liveShiftMode=false;
     function makeShift(ts){
         if(!tokValid(_tok)){console.error('[SMGTV] token 未就绪，请稍后重试');return null}
         return 'https://volc-stream.kksmg.com/live/'+_tok.stream
@@ -166,13 +170,21 @@
             +'&volcTime='+_tok.volcTime
             +'&startTime='+ts;
     }
-    function makeLive(){
+    function makeLiveShift(){
         if(!tokValid(_tok)){console.error('[SMGTV] token 未就绪，请稍后重试');return null}
         return 'https://volc-stream.kksmg.com/live/'+_tok.stream
             +'/index.m3u8?token='+_tok.token
             +'&volcSecret='+_tok.volcSecret
             +'&volcTime='+_tok.volcTime
             +'&startTime='+(Math.floor(Date.now()/1000)-30);
+    }
+    function makeLive(){
+        if(_liveShiftMode)return makeLiveShift();   // 裸 URL 被 403 时的兜底
+        if(!tokValid(_tok)){console.error('[SMGTV] token 未就绪，请稍后重试');return null}
+        return 'https://volc-stream.kksmg.com/live/'+_tok.stream
+            +'/index.m3u8?token='+_tok.token
+            +'&volcSecret='+_tok.volcSecret
+            +'&volcTime='+_tok.volcTime;
     }
     window.makeShift=makeShift;window.makeLive=makeLive;
     // 预取 token（页面加载后即开始，TTL 短，靠看门狗续期）
@@ -218,6 +230,9 @@
                     if(_stallS>=30&&_vd&&!_vd.error){
                         console.warn('[SMGTV] [Live] STALL（ct 卡在 '+_ct.toFixed(1)+'s）——强制切源刷新窗口');
                         _stallS=0;
+                        // v0.33: 优先“只重启轮询”（保住缓冲和进度），轮询活着才真切源。
+                        if(rearmPoll(pl)){console.log('[SMGTV] [Live] 卡死恢复：轮询已重启（未重建）');return}
+                        console.warn('[SMGTV] [Live] 轮询活着但窗口不前进 — 切源');
                         ensureTok(function(t){
                             if(!t||!v.player||v.player!==pl)return;
                             var url=makeLive();if(!url||typeof pl.switchURL!=='function')return;
@@ -227,6 +242,8 @@
                 var needRef=tokLeft(_tok)<REFRESH_MARGIN;
                 if(_m403>=M403_LIMIT){
                     console.warn('[SMGTV] [Live] manifest 403 x'+_m403+'，强制刷新 token（token 剩余 '+Math.max(0,Math.round(tokLeft(_tok)/1000))+'s，多半是 IP 漂移）');
+                    // v0.33: 裸 URL 被 403 说明只能用时移形态，永久切模式重建
+                    if(!_liveShiftMode){_liveShiftMode=true;console.warn('[SMGTV] [Live] 裸 playlist 被拒 — 直播改用时移模式')}
                     needRef=true;_m403=0}
                 if(needRef){
                     console.log('[SMGTV] [Live] token 将过期，刷新中…');
@@ -249,6 +266,17 @@
             }catch(e){}
         },30000);
         console.log('[SMGTV] [Live] 看门狗已启动')}
+    // ===== v0.33 根因修复：HLS 把直播轮询 URL 冻住了 =====
+    // 实测（Playwright 注入 HLS 实例，build 3.0.20）：
+    //   _refreshM3U8(): var o = currentStream.url;  // 只取一次字符串
+    //                   _manifestLoader.load(o).then(function(){ if(isLive) _pollM3U8(o,...) })
+    //   poll(url,...,10s): f(){ load(url).then(v=>{ if(!v[0]) return; onOk(); _timer=setTimeout(f,10s) }) }
+    // CDN 对固定 startTime 永远返回同样 3 个 10s 分片（MEDIA-SEQUENCE 不前进），
+    // 而那个 url 字符串被闭包冻结 → 每轮拉回同样的分片 → 播完 30 秒就没新数据，
+    // 画面卡在 29.9~32.0s，rs=2、缓冲满、无 error、无 403（[Mon] 的 dCt=0 签名）。
+    // 实测：40 秒内 3 次轮询 startTime 全是 1792723656；改 config.url/currentStream.url 无效。
+    // 唯一每轮都跑的是 loader.load，所以必须在这里逐次重写 startTime。
+    var _lastLiveStart=0;
     // v0.21: 直播 manifest 403 计数器。v0.31: 改常驻——switchURL 会重建整个 HLS 实例，
     // 一次性 hook 会丢。每 2 秒检查当前 loader，没挂就挂上。
     function hookLive403(pl){
@@ -260,16 +288,41 @@
                 if(ml._smg403Hooked)return true;ml._smg403Hooked=true;
                 var ol=ml.load.bind(ml);
                 ml.load=function(url){
-                    var p;try{p=ol.apply(this,arguments)}catch(e){throw e}
+                    var a=[].slice.call(arguments);
+                    // v0.33: 每次 load（含每 10 秒轮询）都把窗口前移，单调递增
+                    try{
+                        if(typeof a[0]==='string'&&a[0].indexOf('startTime=')!==-1){
+                            var fresh=Math.floor(Date.now()/1000)-30;
+                            if(fresh<=_lastLiveStart)fresh=_lastLiveStart+1;
+                            _lastLiveStart=fresh;
+                            a[0]=a[0].replace(/startTime=\d+/,'startTime='+fresh)}
+                    }catch(e){}
+                    var p;try{p=ol.apply(this,a)}catch(e){throw e}
                     if(p&&typeof p.catch==='function')p.catch(function(err){
                         if(is403(err)){note403();console.warn('[SMGTV] [Live] manifest 403 ('+_m403+'/'+M403_LIMIT+')')}});
                     return p};
-                console.log('[SMGTV] [Live] manifest 403 计数器已挂载');
+                console.log('[SMGTV] [Live] loader 已挂载（startTime 重写 + 403 计数）');
                 return true;
             }catch(e){return false}}
         doHook();
         setInterval(function(){try{if(v.player)doHook()}catch(e){}},2000)}
-    // v0.31: 每 30 秒把 HLS 内部存的 manifest URL 前移到 startTime=now-30。
+    // v0.33: poll() 在拿到空播放列表时 `if(!v[0]) return` 直接停表，不再续轮。
+    // 检测到定时器已死就用新 URL 重新起轮，避免直接重建播放器。
+    function rearmPoll(pl){
+        try{
+            var hls=pl&&pl.plugins&&pl.plugins.hls&&pl.plugins.hls.hls;
+            if(!hls||!hls._playlist)return false;
+            var ml=hls._manifestLoader;
+            if(ml&&ml._timer)return false;
+            if(typeof hls._pollM3U8!=='function')return false;
+            var cs=hls._playlist.currentStream;
+            var u=(cs&&cs.url)||(hls.config&&hls.config.url)||(pl.config&&pl.config.url);
+            if(!u)return false;
+            console.log('[SMGTV] [Live] 轮询定时器已停，重新启动轮询');
+            hls._pollM3U8(u,null,null);
+            return true;
+        }catch(e){return false}}
+    // v0.31: 每 30 秒把 HLS 内部存的 manifest URL 前移到 startTime=now-30（v0.33 起仅作冗余）。
     // CDN 的 VERSION:6 回放形态只给固定 30 秒，不前移就卡死（[Mon] 实证 dCt=0）。
     function slideWin(pl){
         try{
