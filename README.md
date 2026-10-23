@@ -24,7 +24,9 @@
 - ✅ SPA 路由切换自动重新适配
 - ✅ Safari / Stay 兼容
 
-> 当前版本 v0.31，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> 当前版本 v0.32，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.32：新增 stall 检测与自动恢复。`[Mon]` 实证卡住时 `dCt=0 + rs=2 + buf 满 + 无错无 403`——HLS 以为 VOD 播完了。看门狗每 tick 比对 `currentTime`，连续 30 秒不动就 `switchURL` 到新窗口强制续播。
 >
 > v0.31：修复直播 30 秒卡死。`switchURL` 会重建整个 HLS 实例，之前挂在旧 loader 上的钩子全丢，manifest 轮询用回固定 `startTime` → 播完 30 秒就停（`[Mon]` 实证）。现每 30 秒直接改写 HLS 内部存的 manifest URL（`config.url` + `currentStream.url` + `player.config.url`）前移到 `now-30`，并在建播放器时就地挂钩 + 常驻重挂。
 >
@@ -66,7 +68,7 @@
 | **A. 直播 + 回看**（推荐） | 打开即播当前直播（凭证自动刷新）+ 点击历史节目回看 + 进度条拖动 | [`CONSOLE.md` 模式 A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. 仅直播** | 备用精简版（页面结构变化后仅部分频道可用，保留备用） | [`CONSOLE.md` 模式 B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> 当前版本 v0.31。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
+> 当前版本 v0.32。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
 
 ---
 

@@ -24,7 +24,9 @@ Improves the viewing experience on [Kankanews web](https://live.kankanews.com/hu
 - ✅ Auto re-adapt on SPA route changes
 - ✅ Safari / Stay compatible
 
-> Current version v0.31, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> Current version v0.32, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+>
+> v0.32: stall detection with auto-recovery. `[Mon]` proved the stall signature is `dCt=0 + rs=2 + full buffer + no error + no 403` — HLS thinks the VOD ended. The watchdog now compares `currentTime` each tick and forces a `switchURL` to a fresh window after 30 frozen seconds.
 >
 > v0.31: fixed live stalling at ~30s. `switchURL` rebuilds the whole HLS instance, dropping hooks installed on the old loader — manifest polling then reuses the fixed `startTime` and stops after 30s (`[Mon]` proved it). Now the stored manifest URLs inside HLS (`config.url` + `currentStream.url` + `player.config.url`) are rewritten to `now-30` every 30s, with the hook installed at build time plus a persistent re-hook.
 >
@@ -73,7 +75,7 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **A. Live + Catch-up** (Recommended) | Auto-play live on open (auto credential refresh) + click historical programs for catch-up + progress bar seeking | [`CONSOLE.md` Mode A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. Live only** | Backup lite version (page structure changed; only works for some channels; kept as backup) | [`CONSOLE.md` Mode B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> Current version v0.31. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
+> Current version v0.32. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
 
 ---
 

@@ -22,7 +22,7 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.31)
+// SMGTV 直播 + 回放 — Console 版 (v0.32)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -203,12 +203,27 @@
         var m=''+(err.message||err.errorMessage||err||'');return m.indexOf('403')!==-1}catch(e){return false}}
     function note403(){_m403++;if(_m403Tmr)clearTimeout(_m403Tmr);
         _m403Tmr=setTimeout(function(){_m403=0;_m403Tmr=null},60000)}
+    var _stallS=0;
     function startWd(){
-        stopWd();var fails=0;_m403=0;
+        stopWd();var fails=0;_m403=0;_stallS=0;
         _wdTmr=setInterval(function(){
             try{
                 var pl=v.player;if(!pl)return;
-                slideWin(pl); // v0.31: 每 tick 前移窗口，否则 30 秒卡死
+                slideWin(pl); // v0.31: 每 tick 前移窗口否则 30 秒卡死
+                // v0.32: stall 检测。[Mon] 实证卡住时 dCt=0+rs=2+buf满+无错无403——HLS 以为 VOD 播完了。
+                try{
+                    var _vd=pl.video,_ct=_vd?_vd.currentTime:-1;
+                    if(_lastCt!==null&&_vd&&!_vd.error&&!_vd.paused&&_vd.readyState>=2&&_ct===_lastCt){_stallS+=30}
+                    else if(_ct!==_lastCt){_stallS=0}
+                    if(_stallS>=30&&_vd&&!_vd.error){
+                        console.warn('[SMGTV] [Live] STALL（ct 卡在 '+_ct.toFixed(1)+'s）——强制切源刷新窗口');
+                        _stallS=0;
+                        ensureTok(function(t){
+                            if(!t||!v.player||v.player!==pl)return;
+                            var url=makeLive();if(!url||typeof pl.switchURL!=='function')return;
+                            Promise.resolve(pl.switchURL(url,{seamless:false,currentTime:0})).then(function(){if(pl.paused)try{pl.play()}catch(e){}console.log('[SMGTV] [Live] 卡死恢复切源完成')}).catch(function(e){console.error('[SMGTV] [Live] 卡死恢复失败:',e&&e.message)})});
+                        return}
+                }catch(e){}
                 var needRef=tokLeft(_tok)<REFRESH_MARGIN;
                 if(_m403>=M403_LIMIT){
                     console.warn('[SMGTV] [Live] manifest 403 x'+_m403+'，强制刷新 token（token 剩余 '+Math.max(0,Math.round(tokLeft(_tok)/1000))+'s，多半是 IP 漂移）');

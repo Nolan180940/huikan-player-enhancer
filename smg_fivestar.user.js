@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.31
+// @version          0.32
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.31 ==========");
+    console.log("[SMGTV] ========== v0.32 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -660,16 +660,56 @@
             _smgManifest403Timer = null;
         }, 60000);
     }
+    // v0.32: stall detector state. [Mon] proved the stall signature:
+    // dCt=0 + rs=2 + buf full + err=- + m403=0 — HLS thinks the VOD is over
+    // (3 segs consumed, no new manifest applied). Track consecutive stalled
+    // seconds; at threshold, switchURL to a fresh startTime window.
+    var _smgStallSecs = 0;
     function smgStartLiveWatchdog(vue, player, getUrl) {
         smgStopLiveWatchdog();
         var failures = 0;
         _smgManifest403 = 0;
+        _smgStallSecs = 0;
         _smgWatchdogTimer = setInterval(function() {
             try {
                 if (!vue.player || vue.player !== player) {
                     smgStopLiveWatchdog();
                     return;
                 }
+                // Stall check FIRST (every 30s tick): if video time hasn't
+                // advanced but HLS reports no error, the manifest window is
+                // stale — force a window refresh via switchURL.
+                try {
+                    var _vd = player.video;
+                    var _ct = _vd ? _vd.currentTime : -1;
+                    if (_smgLastCt !== null && _vd && !_vd.error && !_vd.paused &&
+                        _vd.readyState >= 2 && _ct === _smgLastCt) {
+                        _smgStallSecs += 30;
+                    } else if (_ct !== _smgLastCt) {
+                        _smgStallSecs = 0;
+                    }
+                    if (_smgStallSecs >= 30 && _vd && !_vd.error) {
+                        console.warn("[SMGTV] [Live] STALL detected (ct frozen at " +
+                            _ct.toFixed(1) + "s) — forcing window refresh via switchURL");
+                        _smgStallSecs = 0;
+                        smgEnsureToken(vue, function(t) {
+                            if (!t || !vue.player || vue.player !== player) return;
+                            var url = getUrl(t);
+                            if (!url || typeof player.switchURL !== "function") return;
+                            try {
+                                Promise.resolve(player.switchURL(url, { seamless: false, currentTime: 0 }))
+                                    .then(function() {
+                                        if (player.paused) { try { player.play(); } catch (e) {} }
+                                        console.log("[SMGTV] [Live] stall-recovery switch done");
+                                    })
+                                    .catch(function(e) {
+                                        console.error("[SMGTV] [Live] stall-recovery failed:", e && e.message);
+                                    });
+                            } catch (e) {}
+                        });
+                        return;
+                    }
+                } catch (e) {}
                 var left = smgTokenMsLeft(_smgTokenCache);
                 // v0.21: trigger on EITHER expiring token OR repeated manifest 403.
                 var needRefresh = left < SMG_TOKEN_REFRESH_MARGIN;
