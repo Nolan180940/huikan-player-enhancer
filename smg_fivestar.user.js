@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name             收看SMGTV电视节目
 // @namespace        http://tampermonkey.net/
-// @version          0.33
+// @version          0.34
 // @description      打开网页即可收看SMGTV，并解除试看倒计时与切页暂停等限制（Safari/Stay 兼容 + 多路径 Vue 探测 + 回放功能 + 进度条拖动 + token自举）
 // @match            https://live.kankanews.com/*
 // @match            https://m.kankanews.com/*
@@ -17,7 +17,7 @@
 (function() {
     "use strict";
 
-    console.log("[SMGTV] ========== v0.33 ==========");
+    console.log("[SMGTV] ========== v0.34 ==========");
     console.log("[SMGTV] URL:", location.href);
 
     // ===== 0. Mobile handling =====
@@ -257,7 +257,27 @@
     // v0.25: page bundle upgraded to v2.45.2 (2026-10). Tokens minted with the
     // old version header are rejected by the CDN (403 even when fresh), so the
     // signature version must track the page.
-    var SMG_API_VERSION = "2.45.2";
+    // v0.34: page bundle upgraded again to v2.48.1 (2026-12). Proven live:
+    // a freshly minted token carries the REQUEST's version header in its JWT,
+    // and the CDN 403s tokens whose JWT version != current page version in
+    // every URL form (bare and startTime alike). The server also caches a
+    // minted token per uuid+stream for ~30s, so one stale-version request
+    // poisons follow-ups until the cache expires (same donor alternated
+    // 2.45.2/403 and 2.48.1/200 within 30s depending on cache state).
+    // Resolve the page version dynamically from its bundle URLs instead of
+    // hardcoding it, so the next upgrade does not silently break us again.
+    var SMG_API_VERSION_FALLBACK = "2.48.1";
+    function smgApiVersion() {
+        try {
+            var srcs = document.scripts;
+            for (var i = 0; i < srcs.length; i++) {
+                var m = (srcs[i].src || "").match(/\.v(\d+\.\d+\.\d+)\.js(?:\?|$)/);
+                if (m) return m[1];
+            }
+        } catch (e) {}
+        return SMG_API_VERSION_FALLBACK;
+    }
+    var SMG_API_VERSION = smgApiVersion();
     var SMG_DONOR_IDS = [2215494, 2215102, 2213967];
     var SMG_DONOR_SCAN_DAYS = 7;
     var _smgTokenCache = null;
@@ -366,7 +386,7 @@
     function smgSignParams(params) {
         var n = {
             platform: "pc",
-            version: SMG_API_VERSION,
+            version: smgApiVersion(),
             nonce: Math.random().toString(36).slice(-8),
             timestamp: Math.floor(Date.now() / 1000),
             "Api-Version": "v1"
@@ -427,7 +447,9 @@
                 volcSecret: u.searchParams.get("volcSecret"),
                 volcTime: u.searchParams.get("volcTime"),
                 stream: match[1],
-                exp: payload.exp || 0
+                exp: payload.exp || 0,
+                // v0.34: JWT version stamp — the CDN gates on it (see above).
+                ver: payload.version || ""
             };
         } catch (e) {
             return null;
@@ -448,7 +470,11 @@
         return Math.min(expLeft, volcLeft);
     }
     function smgTokenValid(t) {
-        return !!t && !!t.token && (smgTokenMsLeft(t) > SMG_TOKEN_REFRESH_MARGIN);
+        // v0.34: a token minted under a stale page version passes the exp/
+        // volcTime checks but is still rejected by the CDN (403) — treat it
+        // as invalid so bootstrap re-mints instead of reusing a dead token.
+        return !!t && !!t.token && (smgTokenMsLeft(t) > SMG_TOKEN_REFRESH_MARGIN) &&
+            (!t.ver || t.ver === smgApiVersion());
     }
 
     function smgFindDonorId(vue) {
@@ -504,6 +530,16 @@
         function enqueue(id) {
             if (id && !tried[id] && queue.indexOf(id) === -1) queue.push(id);
         }
+        // v0.34: the currently-live programme's detail returns a live_address
+        // minted under the CURRENT page version (proven 2026-12-10 when the
+        // programme is not copyright-shielded) — a fresh donor source the
+        // review-only queue missed. Shielded programmes return empty
+        // addresses and fall through to the normal empty-donor path.
+        try {
+            var curDonorId = (vue.playingProgramObj && vue.playingProgramObj.id) ||
+                (vue.programObj && vue.programObj.id);
+            if (curDonorId) enqueue(curDonorId);
+        } catch (e) {}
         enqueue(smgFindDonorId(vue));
         for (var i = 0; i < SMG_DONOR_IDS.length; i++) enqueue(SMG_DONOR_IDS[i]);
         console.log("[SMGTV] [Token] donor queue:", queue.join(","));
@@ -537,6 +573,7 @@
         // aired yet (empty shift_address), scanning it first wastes 2 requests.
         var scanOffset = 1;
         var startTime = Date.now();
+        var verMismatchRetries = 0;
         var TIMEOUT_MS = 30000;
         function tryNext() {
             if (Date.now() - startTime > TIMEOUT_MS) {
@@ -583,6 +620,30 @@
                 if (!plain) throw new Error("donor decrypt failed (id=" + donorId + ")");
                 var t = smgTokenFromUrl(plain);
                 if (!t) throw new Error("donor URL parse failed (id=" + donorId + ")");
+                if (t.ver && t.ver !== smgApiVersion()) {
+                    // v0.34: wrong-version stamp = CDN 403s every URL form.
+                    // The stamp comes from the server's ~30s minted-token
+                    // cache primed by a stale-version request; wait out the
+                    // cache and re-ask the SAME donor — the fresh mint then
+                    // carries our version (proven 2026-12-10).
+                    if (verMismatchRetries < 3) {
+                        verMismatchRetries++;
+                        console.warn("[SMGTV] [Token] token version " + t.ver +
+                            " != page " + smgApiVersion() + " (id=" + donorId +
+                            ") — waiting 32s for server token cache, retry " +
+                            verMismatchRetries + "/3");
+                        setTimeout(function() {
+                            delete tried[donorId];
+                            queue.unshift(donorId);
+                            startTime = Date.now();
+                            tryNext();
+                        }, 32000);
+                        return;
+                    }
+                    console.warn("[SMGTV] [Token] token version still stale, trying next (id=" + donorId + ")");
+                    tryNext();
+                    return;
+                }
                 _smgTokenCache = t;
                 if (SMG_DONOR_IDS[0] !== donorId) SMG_DONOR_IDS.unshift(donorId);
                 console.log("[SMGTV] [Token] ready via donor " + donorId + ", stream=" + t.stream,
@@ -660,6 +721,9 @@
     // v0.33: live prefers the bare (natively sliding) playlist; this flag flips
     // to the time-shift form if the CDN rejects the bare one with 403.
     var _smgLiveShiftMode = false;
+    // v0.34: token string of the last 403 episode, so the bare→shift mode
+    // flip only happens once a FRESH token also gets rejected (see below).
+    var _smgLast403Token = "";
     var SMG_MANIFEST_403_LIMIT = 1;
     var _smgManifest403Timer = null;
     // v0.22: xgplayer wraps the HLS error. The real HTTP status lives at
@@ -692,11 +756,14 @@
     // (3 segs consumed, no new manifest applied). Track consecutive stalled
     // seconds; at threshold, switchURL to a fresh startTime window.
     var _smgStallSecs = 0;
+    // v0.34: initial-load failure ticks (rs<2 + ct=0, see watchdog body).
+    var _smgLoadFailTicks = 0;
     function smgStartLiveWatchdog(vue, player, getUrl) {
         smgStopLiveWatchdog();
         var failures = 0;
         _smgManifest403 = 0;
         _smgStallSecs = 0;
+        _smgLoadFailTicks = 0;
         _smgWatchdogTimer = setInterval(function() {
             try {
                 if (!vue.player || vue.player !== player) {
@@ -745,6 +812,41 @@
                         return;
                     }
                 } catch (e) {}
+                // v0.34: initial-load failure (permanent black screen, rs=0)
+                // is NOT covered by the stall detector (requires rs>=2) nor
+                // by the 403 counter (HLS gives up silently — [Mon] showed
+                // m403=0 while the network logged repeated manifest 403s).
+                // Two 30s ticks at ct=0/rs<2/no-error while supposedly
+                // playing = dead token/URL → force a fresh bootstrap.
+                try {
+                    var _lvd = player.video;
+                    if (_lvd && !_lvd.error && !_lvd.paused && _lvd.readyState < 2 && _lvd.currentTime === 0) {
+                        _smgLoadFailTicks++;
+                    } else {
+                        _smgLoadFailTicks = 0;
+                    }
+                    if (_smgLoadFailTicks >= 2) {
+                        _smgLoadFailTicks = 0;
+                        console.warn("[SMGTV] [Live] initial load never ready (rs<2, ct=0 for 60s) — forcing token re-bootstrap");
+                        _smgTokenCache = null;
+                        smgEnsureToken(vue, function(t) {
+                            if (!t || !vue.player || vue.player !== player) return;
+                            var url = getUrl(t);
+                            if (!url || typeof player.switchURL !== "function") return;
+                            try {
+                                Promise.resolve(player.switchURL(url, { seamless: false, currentTime: 0 }))
+                                    .then(function() {
+                                        if (player.paused) { try { player.play(); } catch (e) {} }
+                                        console.log("[SMGTV] [Live] load-failure recovery switch done");
+                                    })
+                                    .catch(function(e) {
+                                        console.error("[SMGTV] [Live] load-failure recovery failed:", e && e.message);
+                                    });
+                            } catch (e) {}
+                        });
+                        return;
+                    }
+                } catch (e) {}
                 var left = smgTokenMsLeft(_smgTokenCache);
                 // v0.21: trigger on EITHER expiring token OR repeated manifest 403.
                 var needRefresh = left < SMG_TOKEN_REFRESH_MARGIN;
@@ -755,9 +857,18 @@
                     // v0.33: a 403 on the BARE playlist means this token/route only
                     // accepts the time-shift form — flip modes permanently and
                     // rebuild with a startTime URL (loader rewrite keeps it moving).
-                    if (!_smgLiveShiftMode) {
-                        _smgLiveShiftMode = true;
-                        console.warn("[SMGTV] [Live] bare playlist rejected → switching live to time-shift mode");
+                    // v0.34: BUT a wrong-version-stamped token 403s in BOTH forms
+                    // (proven 2026-12-10), and flipping on the first 403 then
+                    // keeps live on the inferior frozen-window form forever.
+                    // Flip only when a FRESH token (different string) also gets
+                    // its bare playlist rejected; first episode just refreshes.
+                    if (!_smgLiveShiftMode && _smgTokenCache) {
+                        if (_smgLast403Token && _smgTokenCache.token !== _smgLast403Token) {
+                            _smgLiveShiftMode = true;
+                            console.warn("[SMGTV] [Live] bare playlist rejected even with a fresh token → switching live to time-shift mode");
+                        } else {
+                            _smgLast403Token = _smgTokenCache.token;
+                        }
                     }
                     needRefresh = true;
                     _smgManifest403 = 0;

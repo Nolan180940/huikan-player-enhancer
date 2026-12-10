@@ -24,8 +24,10 @@ Improves the viewing experience on [Kankanews web](https://live.kankanews.com/hu
 - ✅ Auto re-adapt on SPA route changes
 - ✅ Safari / Stay compatible
 
-> Current version v0.33, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> Current version v0.34, see [`smg_fivestar.user.js`](./smg_fivestar.user.js)
 
+> v0.34: **fixed total breakage after the page upgraded to v2.48.1.** Measured live: the CDN rejects tokens by their JWT `version` stamp (minted from the request version header) — 2.45.2-stamped tokens get 403 on every URL form, fresh or not; the server caches each minted token per uuid+stream for ~30s, so a stale-version request poisons that window. The signing version now tracks the page bundle dynamically, donor tokens are version-checked (mismatch waits 32s for cache expiry and re-asks the same donor), the current programme joins the donor queue (its detail `live_address` mints under the current version when not copyright-shielded), the watchdog gained initial-load-failure detection (`rs=0` black screen for 60s; the old stall detector required rs>=2), and a bare-URL 403 only falls back to time-shift mode after a fresh token is also rejected.
+>
 > v0.33: **found and fixed the real cause of the 30-second live stall.** With one identical token: the bare URL returns `#EXT-X-VERSION:3`, 5 segments, `MEDIA-SEQUENCE` +1 every 10s (server-side sliding live window); with `&startTime=` it returns `#EXT-X-VERSION:6`, 3 segments and a `MEDIA-SEQUENCE` that never changes (time-shift form, fixed 30s per request). Since v0.25 live used the shift form, so playback necessarily ran out of data at ~30s — that is exactly the `[Mon]` signature `dCt=0 + rs=2 + full buffer + err=- + m403=0`. Live is back on the bare URL (same as the site's own player), with automatic fallback to the shift form if the bare playlist is ever rejected with 403; in shift mode `startTime` is now rewritten on every manifest load (HLS freezes the poll URL inside `_pollM3U8`'s closure, so rewriting the stored URL never worked), and a dead poll timer is re-armed automatically.
 >
 > v0.32: stall detection with auto-recovery. `[Mon]` proved the stall signature is `dCt=0 + rs=2 + full buffer + no error + no 403` — HLS thinks the VOD ended. The watchdog now compares `currentTime` each tick and forces a `switchURL` to a fresh window after 30 frozen seconds.
@@ -77,7 +79,7 @@ Don't want to install any extension? Paste code directly into the browser Consol
 | **A. Live + Catch-up** (Recommended) | Auto-play live on open (auto credential refresh) + click historical programs for catch-up + progress bar seeking | [`CONSOLE.md` Mode A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. Live only** | Backup lite version (page structure changed; only works for some channels; kept as backup) | [`CONSOLE.md` Mode B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> Current version v0.33. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
+> Current version v0.34. ⚠️ Re-paste after page refresh. See [`CONSOLE.md`](./CONSOLE.md) (code comments in Chinese).
 
 ---
 

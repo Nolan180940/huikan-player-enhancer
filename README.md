@@ -24,8 +24,10 @@
 - ✅ SPA 路由切换自动重新适配
 - ✅ Safari / Stay 兼容
 
-> 当前版本 v0.33，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
+> 当前版本 v0.34，详见 [`smg_fivestar.user.js`](./smg_fivestar.user.js)
 
+> v0.34：修复页面升级到 v2.48.1 后全灭。实测：CDN 按 JWT 的 `version` 盖章拦截（盖章随请求头 version 铸造，2.45.2 盖章的 token 不论裸 URL 还是 `startTime`、新鲜与否一律 403）；服务端按 uuid+流名缓存新铸 token 约 30 秒，旧版本请求会污染该窗口。现签名版本动态跟随页面 bundle、donor token 增加版本校验（盖章不对等 32s 缓存过期后重问同一 donor）、当前节目加入 donor 队列（其 detail 的 `live_address` 是现成的当前版本 token 源，版权节目仍走回放 donor）；看门狗补初始加载失败检测（`rs=0` 黑屏 60s 强制重刷，旧 stall 检测要求 rs≥2 覆盖不到），裸 URL 403 改为换新 token 后仍被拒才切时移模式。
+>
 > v0.33：**定位并修掉直播 30 秒卡死的真因**。同一 token 实测：裸 URL 返回 `#EXT-X-VERSION:3`、5 个分片、`MEDIA-SEQUENCE` 每 10 秒 +1（服务端原生滑动窗口）；带 `&startTime=` 返回 `#EXT-X-VERSION:6`、3 个分片、`MEDIA-SEQUENCE` 永远不变（时移形态，每次只给固定 30 秒）。v0.25 起直播走了时移形态，播完 30 秒自然没新数据 —— 这就是 `[Mon]` 里 `dCt=0 + rs=2 + buf 满 + err=- + m403=0` 的来源。现直播改回裸 URL（与页面自带播放器一致），并保留裸 URL 被 403 时自动降级到时移形态的兜底；时移模式下每次 manifest 加载都逐次重写 `startTime`（HLS 把轮询 URL 冻在 `_pollM3U8` 闭包里，改存起来的 URL 没用），轮询定时器被中断时自动重启。
 >
 > v0.32：新增 stall 检测与自动恢复。`[Mon]` 实证卡住时 `dCt=0 + rs=2 + buf 满 + 无错无 403`——HLS 以为 VOD 播完了。看门狗每 tick 比对 `currentTime`，连续 30 秒不动就 `switchURL` 到新窗口强制续播。
@@ -70,7 +72,7 @@
 | **A. 直播 + 回看**（推荐） | 打开即播当前直播（凭证自动刷新）+ 点击历史节目回看 + 进度条拖动 | [`CONSOLE.md` 模式 A](./CONSOLE.md#模式-a直播--回放v018推荐) |
 | **B. 仅直播** | 备用精简版（页面结构变化后仅部分频道可用，保留备用） | [`CONSOLE.md` 模式 B](./CONSOLE.md#模式-b仅直播精简版不含回放) |
 
-> 当前版本 v0.33。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
+> 当前版本 v0.34。⚠️ 刷新页面后需要重新粘贴。详见 [`CONSOLE.md`](./CONSOLE.md)
 
 ---
 

@@ -13,7 +13,7 @@
 
 ---
 
-## 模式 A：直播 + 回放（v0.18，推荐）
+## 模式 A：直播 + 回放（v0.34，推荐）
 
 点击左侧节目列表中的历史节目即可回看，支持进度条拖动。
 
@@ -22,7 +22,7 @@
 > 解析出有效播放凭证，用于直播与回看。
 
 ```js
-// SMGTV 直播 + 回放 — Console 版 (v0.33)
+// SMGTV 直播 + 回放 — Console 版 (v0.34)
 (function(){
     var v=document.querySelector('.huikan').__vue__;
     if(!v){console.error('[SMGTV] 未找到Vue组件');return}
@@ -48,7 +48,11 @@
     // 服务端已清空 ch10 live_address，无法再从直播播放器获取 token。
     // 改为：找一个官方回放节目（is_review=1）的 shift_address，RSA 解密出 token。
     var PUB='-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDP5hzPUW5RFeE2xBT1ERB3hHZI\nVotn/qatWhgc1eZof09qKjElFN6Nma461ZAwGpX4aezKP8Adh4WJj4u2O54xCXDt\nwzKRqZO2oNZkuNmF2Va8kLgiEQAAcxYc8JgTN+uQQNpsep4n/o1sArTJooZIF17E\ntSqSgXDcJ7yDj5rc7wIDAQAB\n-----END PUBLIC KEY-----';
-    var SECRET='28c8edde3d61a0411511d3b1866f0636',VER='2.45.2'; // v0.25: 跟随页面版本（旧版签出的 token 会被 CDN 403）
+    var SECRET='28c8edde3d61a0411511d3b1866f0636';
+    // v0.34: 动态跟随页面 bundle 版本（v0.25 硬编码、2026-12 页面升到 v2.48.1 后再次全灭——
+    // CDN 按 JWT 的 version 盖章拦截，盖章来自请求头 version；服务端按 uuid+流名缓存
+    // 新铸 token 约 30s，旧版本请求会污染该窗口）。从脚本 URL 里解析 vX.Y.Z。
+    var VER=(function(){try{var ss=document.scripts;for(var i=0;i<ss.length;i++){var m=(ss[i].src||'').match(/\.v(\d+\.\d+\.\d+)\.js(?:\?|$)/);if(m)return m[1]}}catch(e){}return '2.48.1'})();
     var _tok=null;
     function md5(s){ // 精简 MD5（与服务端签名算法一致）
         function rl(n,c){return(n<<c)|(n>>>(32-c))}
@@ -105,13 +109,13 @@
     function tokFromUrl(url){try{var u=new URL(url),t=u.searchParams.get('token');if(!t)return null;
         var mt=u.pathname.match(/\/live\/([^/]+)\//);if(!mt)return null;
         var pl=JSON.parse(atob(t.split('.')[1]));
-        return{token:t,volcSecret:u.searchParams.get('volcSecret'),volcTime:u.searchParams.get('volcTime'),stream:mt[1],exp:pl.exp||0}}catch(e){return null}}
+        return{token:t,volcSecret:u.searchParams.get('volcSecret'),volcTime:u.searchParams.get('volcTime'),stream:mt[1],exp:pl.exp||0,ver:pl.version||''}}catch(e){return null}}
     var REFRESH_MARGIN=120*1000; // v0.19: token TTL 已缩短（实测 6 分钟），提前 2 分钟刷新
     // v0.21-fix: CDN 实际校验的是 volcTime（iat+600s，10分钟），不是 JWT exp（12小时）。
     // Playwright 2026-09-12 实测：旧 token exp 还剩 11.8h 但 volcTime 已过期 -189s → manifest 403；
     // 新 token volcTime 剩 601s → 200。有效期取两者最小值。
     function tokLeft(t){if(!t||!t.exp)return 0;var e=t.exp*1000-Date.now();var v=t.volcTime?(Number(t.volcTime)*1000-Date.now()):e;return Math.min(e,v)}
-    function tokValid(t){return!!t&&!!t.token&&(tokLeft(t)>REFRESH_MARGIN)}
+    function tokValid(t){return!!t&&!!t.token&&(tokLeft(t)>REFRESH_MARGIN)&&(!t.ver||t.ver===VER)} // v0.34: 盖章版本不对的 token exp 再久也会被 CDN 403
     function findDonor(){var ls=[v.programList,v.currentProgramList,v.playingProgramList];
         for(var i=0;i<ls.length;i++){if(!Array.isArray(ls[i]))continue;
             for(var j=0;j<ls[i].length;j++)if(ls[i][j]&&ls[i][j].is_review===1&&ls[i][j].id)return ls[i][j].id}
@@ -125,8 +129,9 @@
         if(_tokPending){_tokPending.push(cb);return}
         _tokPending=[cb];
         function done(t){var c=_tokPending;_tokPending=null;for(var i=0;i<c.length;i++){try{c[i](t)}catch(e){}}}
-        var tried={},q=[],scanOff=1,t0=Date.now(); // v0.20: 从昨天开始扫；30s 超时
+        var tried={},q=[],scanOff=1,t0=Date.now(),verRet=0; // v0.20: 从昨天开始扫；30s 超时；v0.34: verRet=版本盖章不匹配重试次数
         function en(id){if(id&&!tried[id]&&q.indexOf(id)===-1)q.push(id)}
+        en((v.playingProgramObj&&v.playingProgramObj.id)||(v.programObj&&v.programObj.id)); // v0.34: 当前节目 detail 的 live_address（非版权时）是现成的新版本 token 源
         en(findDonor());for(var i=0;i<DONOR_IDS.length;i++)en(DONOR_IDS[i]);
         function scan(off,done){
             if(off>SCAN_DAYS){done();return}
@@ -153,6 +158,12 @@
                 if(!enc){console.warn('[SMGTV] [Token] donor 无地址，换下一个 (id='+did+')');next();return}
                 var pl=rsaDec(enc);if(!pl)throw new Error('解密失败');
                 var t=tokFromUrl(pl);if(!t)throw new Error('URL 解析失败');
+                // v0.34: 盖章版本与页面不一致的 token 会被 CDN 403（两种 URL 形态都拒）；
+                // 服务端按 uuid+流名缓存新铸 token 约 30s，等缓存过期后重问同一 donor 即可拿到新盖章
+                if(t.ver&&t.ver!==VER){
+                    if(verRet<3){verRet++;console.warn('[SMGTV] [Token] token 版本 '+t.ver+' != 页面 '+VER+'，等 32s 缓存过期后重试 donor '+did);
+                        setTimeout(function(){delete tried[did];q.unshift(did);t0=Date.now();next()},32000);return}
+                    console.warn('[SMGTV] [Token] 版本仍不对，换下一个 donor');next();return}
                 _tok=t;if(DONOR_IDS[0]!==did)DONOR_IDS.unshift(did);
                 console.log('[SMGTV] [Token] 就绪, donor='+did+', stream='+t.stream);
                 done(t)}).catch(function(e){console.warn('[SMGTV] [Token] donor 出错，换下一个:',e&&e.message);next()})})()}
@@ -192,7 +203,7 @@
     // v0.19: 直播看门狗 — token 快过期则刷新并切源；media error 4 则重建恢复
     // v0.21: 加 manifest 403 计数。新 token 也可能 403（IP 漂移），此时 HLS 会用同一死 URL 无限重试，
     // 而 video.error 为空、旧看门狗看不到。累计 3 次 403 即强制刷新 token。
-    var _wdTmr=null,_m403=0,_m403Tmr=null,M403_LIMIT=1;
+    var _wdTmr=null,_m403=0,_m403Tmr=null,M403_LIMIT=1,_last403Tok=''; // v0.34: 上次 403 的 token，换新 token 后仍被拒才切时移模式
     function stopWd(){if(_wdTmr){clearInterval(_wdTmr);_wdTmr=null}if(_monTmr){clearInterval(_monTmr);_monTmr=null}}
     // v0.28: 秒级监控。每秒一行：paused/currentTime增量/readyState/缓冲/error/token剩余/403计数。
     // 30秒看门狗只看快照，定位转圈必须看逐秒。
@@ -215,9 +226,9 @@
         var m=''+(err.message||err.errorMessage||err||'');return m.indexOf('403')!==-1}catch(e){return false}}
     function note403(){_m403++;if(_m403Tmr)clearTimeout(_m403Tmr);
         _m403Tmr=setTimeout(function(){_m403=0;_m403Tmr=null},60000)}
-    var _stallS=0;
+    var _stallS=0,_loadFail=0;
     function startWd(){
-        stopWd();var fails=0;_m403=0;_stallS=0;
+        stopWd();var fails=0;_m403=0;_stallS=0;_loadFail=0;_last403Tok='';
         _wdTmr=setInterval(function(){
             try{
                 var pl=v.player;if(!pl)return;
@@ -239,11 +250,25 @@
                             Promise.resolve(pl.switchURL(url,{seamless:false,currentTime:0})).then(function(){if(pl.paused)try{pl.play()}catch(e){}console.log('[SMGTV] [Live] 卡死恢复切源完成')}).catch(function(e){console.error('[SMGTV] [Live] 卡死恢复失败:',e&&e.message)})});
                         return}
                 }catch(e){}
+                // v0.34: 初始加载失败（rs=0 黑屏）stall 检测覆盖不到（要求 rs>=2），且 HLS 放弃时无 error——
+                // 连续 2 个 tick（60s）ct=0/rs<2/无错就强制重刷 token 并切源
+                try{
+                    var _lvd=pl.video;
+                    if(_lvd&&!_lvd.error&&!_lvd.paused&&_lvd.readyState<2&&_lvd.currentTime===0)_loadFail++;
+                    else _loadFail=0;
+                    if(_loadFail>=2){_loadFail=0;console.warn('[SMGTV] [Live] 初始加载 60s 内未 ready — 强制重刷 token');
+                        _tok=null;
+                        ensureTok(function(t){if(!t||!v.player||v.player!==pl)return;var url=makeLive();if(!url||typeof pl.switchURL!=='function')return;Promise.resolve(pl.switchURL(url,{seamless:false,currentTime:0})).then(function(){if(pl.paused)try{pl.play()}catch(e){}console.log('[SMGTV] [Live] 加载失败恢复切源完成')}).catch(function(e){console.error('[SMGTV] [Live] 加载失败恢复失败:',e&&e.message)})});
+                        return}
+                }catch(e){}
                 var needRef=tokLeft(_tok)<REFRESH_MARGIN;
                 if(_m403>=M403_LIMIT){
                     console.warn('[SMGTV] [Live] manifest 403 x'+_m403+'，强制刷新 token（token 剩余 '+Math.max(0,Math.round(tokLeft(_tok)/1000))+'s，多半是 IP 漂移）');
-                    // v0.33: 裸 URL 被 403 说明只能用时移形态，永久切模式重建
-                    if(!_liveShiftMode){_liveShiftMode=true;console.warn('[SMGTV] [Live] 裸 playlist 被拒 — 直播改用时移模式')}
+                    // v0.34: 盖章版本不对的 token 两种形态都会 403，先刷 token（donor 已校验版本）；
+                    // 换新 token 后裸 playlist 仍被拒，才永久切时移模式（v0.33 兜底保留）
+                    if(!_liveShiftMode&&_tok){
+                        if(_last403Tok&&_tok.token!==_last403Tok){_liveShiftMode=true;console.warn('[SMGTV] [Live] 换新 token 后裸 playlist 仍被拒 — 直播改用时移模式')}
+                        else _last403Tok=_tok.token}
                     needRef=true;_m403=0}
                 if(needRef){
                     console.log('[SMGTV] [Live] token 将过期，刷新中…');
